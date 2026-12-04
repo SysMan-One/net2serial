@@ -1,6 +1,6 @@
 /*
 **++
-**  MODULE: N2S-MSGS,  IDENT: X.00-05,  REV: 00.05.00
+**  MODULE: N2S-MSGS,  IDENT: X.00-08,  REV: 00.08.00
 **
 **  FACILITY: A yet another Network to Serial gateway
 **
@@ -19,6 +19,28 @@
 **				operational troubleshooting are added and are signalled at the critical
 **				places of N2S-MAIN, N2S-NET and N2S-TTY.
 **
+**	04-DEC-2026	CLD	X.00-07 / REV: 00.07.00 - The settings file is read by yaLIBCFG and checked by a
+**				schema (see N2S-MAIN): CFGREJECT, CFGDEFAULTS, CHARSDEF are appended; the
+**				printf-styled $LOG() calls of N2S-MAIN are replaced by the coded messages
+**				CFGERR, CFGABORT, NOSETTINGS, TGTNDEF, SERNORS485, DEVADDED, LSNADDED,
+**				DEVSYSERR, SYSERR. The facility number is the registered one (139, see
+**				utility_routines/doc/FACILITIES.txt).
+**
+**	04-DEC-2026	CLD	X.00-08 / REV: 00.08.00 - The relay, the TELNET mode and the control channel of
+**				mbus-gw-t2r (see N2S-TTY, N2S-NET, N2S-CTL, the n2s-ctl utility): 58 records are
+**				appended after SYSERR, the old numbers are intact. The relay and the lines: NETSYSERR,
+**				NETSYSWRN, TTYSYSERR, TTYSYSWRN, DEVSYSWRN, PEERCLOSE, NETPOLLEV, SESSFAIL, LSNRABRT,
+**				TGTOPNERR, NOLSNRUP, NOTTTY, RS485OFF, RS485ON, DEVINIERR, DEVINIT, DEVCLSERR, DEVNOTINI,
+**				DEVLOCKERR, DEVLOCKED, BADSPEED, DEVLOST, DEVABSENT, RAWSTART, RAWSTOP, RAWKICK,
+**				RAWBUSY, RAWSTALL, FLOWNOTSET, TXNOPURGE, SIGERR; the BREAK: BRKSENT, BRKNODRAIN,
+**				BRKTMO, BRKLATE; the control channel: CTLREADY, CTLOFF, CTLBUSY, CTLERR, CTLSYSWRN,
+**				CTLRESET, CTLRESTART, CTLCHKFAIL, CHECKOK, RESTARTING, EXECERR; n2s-ctl (it shares
+**				the catalogue): CTLNOGW, CTLANSERR, CTLBADANS, CTLWAIT, CTLBACK, CTLNOBACK, CTLRESETN,
+**				CTLBADSEL, CTLCUT, CTLSELCOL, CTLBRKSENT, CTLBRKLINE. LSNADDED shows the mode, the
+**				takeover and <idletmo> (the unused <iotmo> and the backlog are dropped from it).
+**				Not signalled any more, kept for the numbers: DEVBUSY (a second client is taken over
+**				or refused by RAWBUSY), LINKDOWN (DEVLOST), NETIOERR, TTYIOERR (NETSYSERR, TTYSYSERR).
+**
 **--
 */
 
@@ -32,7 +54,7 @@
 extern "C" {
 #endif
 
-#define	N2S		139			/* Facility number ! This number is should be unique */
+#define	N2S		139			/* Facility number 0x008B, see utility_routines/doc/FACILITIES.txt */
 
 /*	Attention !!! Place new messages at end of this macro !!! */
 /*	<facility>, <severity>, <abbreviation>, <message text with the FAO directives> */
@@ -56,6 +78,76 @@ $DEF_MSG(N2S, ERROR,	NETIOERR,		"[#!SL:<!AZ>] Network !AZ error, errno: !SL --- 
 $DEF_MSG(N2S, ERROR,	TTYIOERR,		"[#!SL:<!AZ>] Serial !AZ error, errno: !SL --- session is closed")\
 $DEF_MSG(N2S, ERROR,	LINKDOWN,		"[#!SL:<!AZ>] Serial line failure (revents: !XW) --- session is closed")\
 $DEF_MSG(N2S, INFO,	EXITST,			"Exit with exit_flag: !SL, rc: !XL")\
+$DEF_MSG(N2S, ERROR,	CFGERR,			"Error processing the command line options")\
+$DEF_MSG(N2S, FATAL,	CFGABORT,		"Abort execution, check configuration!!")\
+$DEF_MSG(N2S, ERROR,	NOSETTINGS,		"Settings file must be provided with the /SETTINGS=<fspec> option")\
+$DEF_MSG(N2S, ERROR,	CFGREJECT,		"Settings <!AC> are refused: !UL problem(s), see the CFG messages above --- nothing is applied")\
+$DEF_MSG(N2S, WARN,	CFGDEFAULTS,		"Settings <!AC>: !UL value(s) not usable, see the CFG-W messages above --- the defaults are taken")\
+$DEF_MSG(N2S, WARN,	CHARSDEF,		"[serial #!2ZL:<!AZ>] <chars> \"!AZ\" is not usable: !AZ --- taken: !UL, !UL, !AD, !UL")\
+$DEF_MSG(N2S, WARN,	SERNORS485,		"[serial #!2ZL:<!AZ>] --- RS485 option is not supported by this build")\
+$DEF_MSG(N2S, INFO,	DEVADDED,		"Added device #!2ZL [<!AZ>, Chars: <!UL, !UL, !AD, !UL>, Flow: <!AZ>, I/O Tmo: !UL msec] --- added")\
+$DEF_MSG(N2S, INFO,	LSNADDED,		"Added listener #!2ZL [Target: <!AZ>, Net: <TCP:!%I:!UW>, Idle tmo: !UL sec, Mode: !AZ] --- added")\
+$DEF_MSG(N2S, ERROR,	TGTNDEF,		"Target device <!AZ> has not been defined")\
+$DEF_MSG(N2S, ERROR,	DEVSYSERR,		"<!AZ> !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, ERROR,	SYSERR,			"!AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, ERROR,	NETSYSERR,		"[#!SL] !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, WARN,	NETSYSWRN,		"[#!SL] !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, ERROR,	TTYSYSERR,		"[#!SL:<!AZ>] !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, WARN,	TTYSYSWRN,		"[#!SL:<!AZ>] !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, WARN,	DEVSYSWRN,		"<!AZ> !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, INFO,	PEERCLOSE,		"[#!SL] --- peer has closed the connection")\
+$DEF_MSG(N2S, WARN,	NETPOLLEV,		"[#!SL] poll()->!SL, .revents: !XW, errno: !SL")\
+$DEF_MSG(N2S, ERROR,	SESSFAIL,		"[#!SL] !%I:!UW --- cannot start a session thread, pthread_create()->!SL")\
+$DEF_MSG(N2S, WARN,	LSNRABRT,		"[#!SL] Listener !%I:!UW --- is aborted")\
+$DEF_MSG(N2S, ERROR,	TGTOPNERR,		"Listener !%I:!UW --- target <!AZ> cannot be opened")\
+$DEF_MSG(N2S, ERROR,	NOLSNRUP,		"No listeners have been started!!")\
+$DEF_MSG(N2S, WARN,	NOTTTY,			"isatty(!SL)->!SL --- invalid I/O descriptor for <!AZ>")\
+$DEF_MSG(N2S, WARN,	RS485OFF,		"<!AZ> ioctl(!AZ)->!SL, errno: !SL --- RS485 support is disabled")\
+$DEF_MSG(N2S, SUCCESS,	RS485ON,		"<!AZ> RS485 support is enabled")\
+$DEF_MSG(N2S, ERROR,	DEVINIERR,		"Device <!AZ> --- cannot be initialized")\
+$DEF_MSG(N2S, INFO,	DEVINIT,		"Device <!AZ> --- has been initialized")\
+$DEF_MSG(N2S, ERROR,	DEVCLSERR,		"[#!SL:<!AZ>] --- close failed")\
+$DEF_MSG(N2S, WARN,	DEVNOTINI,		"Device <!AZ> has not been initialized")\
+$DEF_MSG(N2S, ERROR,	DEVLOCKERR,		"Cannot get exclusive access for <!AZ> after !UL attempts")\
+$DEF_MSG(N2S, ERROR,	DEVLOCKED,		"[#!SL:<!AZ>] --- cannot be allocated for exclusive I/O")\
+$DEF_MSG(N2S, WARN,	BADSPEED,		"Cannot translate speed !UL baud to the internal representation, use 9600")\
+$DEF_MSG(N2S, ERROR,	DEVLOST,		"[#!SL:<!AZ>] !AZ, errno: !SL --- the device is lost, it will be reopened every !UL msec")\
+$DEF_MSG(N2S, WARN,	DEVABSENT,		"Device <!AZ> is absent --- it will be opened every !UL msec, the clients are disconnected meanwhile")\
+$DEF_MSG(N2S, INFO,	RAWSTART,		"[#!SL] !%I:!UW --- the !AZ session on <!AZ> has been started")\
+$DEF_MSG(N2S, INFO,	RAWSTOP,		"[#!SL] the session on <!AZ> is finished: !UQ octets to the line, !UQ octets from the line")\
+$DEF_MSG(N2S, WARN,	RAWKICK,		"[#!SL] the session is taken over by !%I:!UW (#!SL) --- the old one is shut down")\
+$DEF_MSG(N2S, WARN,	RAWBUSY,		"[#!SL] !%I:!UW --- the listener is busy and <takeover> is off --- the connection is rejected")\
+$DEF_MSG(N2S, WARN,	RAWSTALL,		"[#!SL] <!AZ> has sent nothing of the last data for !UL sec after the client has gone (CTS off? an XOFF?) --- !UL octets are dropped")\
+$DEF_MSG(N2S, WARN,	FLOWNOTSET,		"<!AZ> the driver has not taken <flow> !AZ --- the line works without this flow control")\
+$DEF_MSG(N2S, WARN,	TXNOPURGE,		"[#!SL:<!AZ>] !AZ, errno: !SL --- the unsent output cannot be discarded, it may still go to the line")\
+$DEF_MSG(N2S, ERROR,	SIGERR,			"Cannot establish handler for signal !UL, errno: !SL")\
+$DEF_MSG(N2S, INFO,	BRKSENT,		"[#!SL] <!AZ> --- a BREAK of !UL msec has been sent (!AZ)")\
+$DEF_MSG(N2S, WARN,	BRKNODRAIN,		"[#!SL] <!AZ> has not sent its output (!SL octets left) in !UL msec (CTS off? an XOFF?) --- the BREAK is not sent")\
+$DEF_MSG(N2S, WARN,	BRKTMO,			"<!AZ> --- the session has not taken SEND BREAK in !UL msec --- the BREAK is not sent")\
+$DEF_MSG(N2S, WARN,	BRKLATE,		"<!AZ> --- the session has taken SEND BREAK but has not finished it in !UL msec --- see BRKSENT/BRKNODRAIN in the log")\
+$DEF_MSG(N2S, SUCCESS,	CTLREADY,		"Control channel <!AC> --- is ready")\
+$DEF_MSG(N2S, INFO,	CTLOFF,			"Control channel is disabled by /CONTROL=NONE")\
+$DEF_MSG(N2S, WARN,	CTLBUSY,		"Control channel <!AC> is served by another running gateway --- this one goes on without the control channel")\
+$DEF_MSG(N2S, WARN,	CTLERR,			"Control channel <!AC> !AZ->!SL, errno: !SL --- the gateway goes on without the control channel")\
+$DEF_MSG(N2S, WARN,	CTLSYSWRN,		"Control channel: !AZ->!SL, errno: !SL")\
+$DEF_MSG(N2S, INFO,	CTLRESET,		"[#!SL] !%I:!UW (connection !UL) --- is reset by the operator")\
+$DEF_MSG(N2S, INFO,	CTLRESTART,		"RESTART GATEWAY by the operator: the settings are good --- restarting")\
+$DEF_MSG(N2S, ERROR,	CTLCHKFAIL,		"RESTART GATEWAY is refused: the settings check has failed (status !SL) --- the gateway goes on as it is")\
+$DEF_MSG(N2S, SUCCESS,	CHECKOK,		"Settings <!AC> --- are good: !UL serial(s), !UL listener(s)")\
+$DEF_MSG(N2S, INFO,	RESTARTING,		"Restarting <!AZ> with the same command line (!UL connection(s) still alive)")\
+$DEF_MSG(N2S, FATAL,	EXECERR,		"Restart: execv(<!AZ>)->!SL, errno: !SL --- the gateway stops")\
+$DEF_MSG(N2S, ERROR,	CTLNOGW,		"Cannot reach the gateway by <!AC>, errno: !SL --- is it running? Is it the right /SOCKET?")\
+$DEF_MSG(N2S, ERROR,	CTLANSERR,		"The gateway return status: !SL (!XL), reason: <!AD>")\
+$DEF_MSG(N2S, ERROR,	CTLBADANS,		"Ill-formed answer of the gateway: <!AZ>")\
+$DEF_MSG(N2S, INFO,	CTLWAIT,		"The gateway is restarting, waiting for it at most !UL seconds ...")\
+$DEF_MSG(N2S, SUCCESS,	CTLBACK,		"The gateway has restarted in !UL second(s): pid !UL, !UL listener(s) up")\
+$DEF_MSG(N2S, WARN,	CTLNOBACK,		"The gateway has not come back in !UL seconds --- see its log")\
+$DEF_MSG(N2S, SUCCESS,	CTLRESETN,		"!UL connection(s) reset")\
+$DEF_MSG(N2S, ERROR,	CTLBADSEL,		"Bad connection <!AZ> --- give an id, a.b.c.d, a.b.c.d:port or /ALL (see SHOW CONNECTIONS)")\
+$DEF_MSG(N2S, WARN,	CTLCUT,			"The answer of the gateway is cut at !UL octets --- not all the records are shown")\
+$DEF_MSG(N2S, ERROR,	CTLSELCOL,		"Bad connection <!AZ> at column !UL --- give an id, a.b.c.d, a.b.c.d:port or /ALL (see SHOW CONNECTIONS)")\
+$DEF_MSG(N2S, SUCCESS,	CTLBRKSENT,		"A BREAK of !UL msec has been sent to <!AD>!AZ")\
+$DEF_MSG(N2S, ERROR,	CTLBRKLINE,		"Which line? Give its device or its number (see SHOW LINES): SEND BREAK ttyUSB1, SEND BREAK 0")\
 
 
 

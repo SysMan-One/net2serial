@@ -6,14 +6,34 @@
 #   CREATION DATE: 5-NOV-2025
 #
 #   MODIFICATION HISTORY:
+#
+#	04-DEC-2026	CLD	X.00-07: yaLIBCFG instead of libconfig, built from its release tag after StarLet;
+#				the StarLet package is built from its sources and installed before the gateway
+#				(the 3rdparty/ submodule is gone since X.00-05, so is the <git submodule update>
+#				step); the gateway is built out of the source tree.
 #--
 
 image: gcc
+variables:
+  STARLET_REPO: "https://gitlab.com/SysMan-One/utility_routines.git"
+  YALIBCFG_REPO: "https://github.com/SysMan-One/yaLIBCFG.git"
+  YALIBCFG_TAG: "X.01-05ECO02"
+
 before_script:
   - echo "Install prerequisites ..."
   - apt-get update --yes
   - apt-get install --yes cmake
-  - apt-get install --yes libconfig-dev
+                  # The StarLet package: libstarlet + headers + find_package(StarLet), into /usr/local
+  - echo "Build and install StarLet ..."
+  - git clone --depth 1 "$STARLET_REPO" /tmp/starlet
+  - cmake -S /tmp/starlet -B /tmp/starlet/build -DCMAKE_BUILD_TYPE=Release
+  - cmake --build /tmp/starlet/build -j "$(nproc)"
+  - cmake --install /tmp/starlet/build
+  - echo "Build and install yaLIBCFG ..."
+  - git clone --depth 1 --branch "$YALIBCFG_TAG" "$YALIBCFG_REPO" /tmp/yalibcfg
+  - cmake -S /tmp/yalibcfg -B /tmp/yalibcfg/build -DCMAKE_BUILD_TYPE=Release -DYALIBCFG_M_HELPLIB=OFF -DYALIBCFG_M_EXAMPLES=OFF -DYALIBCFG_M_TESTS=OFF
+  - cmake --build /tmp/yalibcfg/build -j "$(nproc)"
+  - cmake --install /tmp/yalibcfg/build
 
 stages:           # List of stages for jobs, and their order of execution
   - build
@@ -22,8 +42,7 @@ build-job:        # This job runs in the build stage, which runs first.
   stage: build
   script:
                   # Build yaMODBUS gw
-    - git submodule update --init --recursive
     - echo "Compiling the code..."
-    - cmake ./CMakeLists.txt -DCMAKE_BUILD_TYPE=Debug
-    - make -s
+    - cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+    - cmake --build build -j "$(nproc)"
     - echo "Compile complete."

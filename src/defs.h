@@ -1,7 +1,7 @@
 /*
 **++
 **
-**  MODULE: N2S-DEFS,  IDENT: X.00-05,  REV: 00.05.00
+**  MODULE: N2S-DEFS,  IDENT: X.00-08,  REV: 00.08.00
 **
 **  FACILITY: A yet another Network to Serial gateway
 **
@@ -26,6 +26,23 @@
 **				the dead MODBUS leftovers (the PDU states, <inter_pdu_ts>) are removed;
 **				added the prototypes of the has been added TTY routines.
 **
+**	04-DEC-2026	CLD	X.00-07 / REV: 00.07.00 - The defaults which are taken for a bad value of a
+**				setting (yaLIBCFG, CFG$M_FALLBACK): N2S$K_BAUD_DEF, N2S$K_DATABITS_DEF,
+**				N2S$K_PARITY_DEF, N2S$K_STOPBITS_DEF of <chars>, N2S$K_CONNLM_DEF of <connlm>;
+**				the default <iotmo> stays N2S$K_NET_TMO_MSEC.
+**
+**	04-DEC-2026	CLD	X.00-08 / REV: 00.08.00 - The relay of mbus-gw-t2r (its RAW listener mode, V.01-05):
+**				the ring buffer nano-API, <owner_sd>, n2s$tty_acquire()/_release()/_flush()/_tx()/_rx()
+**				are gone (N2S-TTY relays both directions itself, the line is held by the session
+**				under <lock>); N2S$K_MODE_* (<mode>: RAW, TELNET), N2S$K_IDLETMO_* (<idletmo>, was
+**				N2S$K_IDLE_TMO_SEC = 1200), <connlm> is 1 only (one client per port); the absent or
+**				lost device (.nodev, .openerr, .reopen_ts, N2S$K_REOPEN_MSEC, N2S$K_CHECK_MSEC), the
+**				usb-serial port (.usbser, .cts_seen), the leftover of a session behind CTS (.raw_left,
+**				.raw_end, .raw_wait), the BREAK of a line (.brklock, .brkcond, .relay, .brk_*,
+**				N2S$K_BRK_*), the takeover (.rawlock, .rawsess, .takeover of a listener), the session
+**				registry of the control channel (N2S$K_CTL_*, the counters of a session and of a
+**				listener); <g_exit_flag>, <g_trace> are volatile sig_atomic_t and declared here.
+**
 **--
 */
 
@@ -37,6 +54,8 @@
 #include	<arpa/inet.h>
 #include	<termios.h>
 #include	<pthread.h>
+#include	<signal.h>
+#include	<time.h>
 
 #include	"utility_routines.h"					/* Starlet's Utility/General purpose routines	*/
 #include	"starlet.h"						/* FAO: fao_prm_t for the $PUTMSG_FAO parameters */
@@ -45,16 +64,6 @@
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-
-#ifndef IPv4_BYTES
-#define IPv4_BYTES_FMT "%u.%u.%u.%u"
-#define IPv4_BYTES(addr) \
-		(uint8_t) ((addr) & 0xFF), \
-		(uint8_t) (((addr) >> 8) & 0xFF),\
-		(uint8_t) (((addr) >> 16) & 0xFF),\
-		(uint8_t) (((addr) >> 24) & 0xFF)
 #endif
 
 
@@ -84,13 +93,26 @@ enum {
 };
 
 
-#define		N2S$SZ_BUFF		2048
+/*
+ *  The mode of a listener, <mode>: the octets as they are, or inside the Telnet framing (RFC 854)
+ */
+enum {
+	N2S$K_MODE_RAW = 0,						/* A transparent octet stream, the default	*/
+	N2S$K_MODE_TELNET,						/* RAW with the Telnet framing: IAC BRK is a BREAK */
+
+	N2S$K_MODE_EOL
+};
+
+
 #define		N2S$K_MAX_LISTENERS	128
 #define		N2S$K_MAX_SERIALS	128
-#define		N2S$K_IDLE_TMO_SEC	1200				/* A global timeout for the IDLE sessions	*/
-#define		N2S$K_NET_TMO_MSEC	3000				/* A default timeout of the session poll()	*/
+#define		N2S$K_NET_TMO_MSEC	3000				/* The default <iotmo>, msec			*/
 #define		N2S$K_TTY_DEVNAME	64
 #define		N2S$K_TTY_DESC		64
+#define		N2S$K_LISTEN_BACKLOG	8				/* listen(): the connections not accepted yet	*/
+#define		N2S$K_SETTLE_MSEC	50				/* A pause after the serial port set up, then TCIOFLUSH */
+#define		N2S$K_REOPEN_MSEC	1000				/* An absent or lost device is reopened this often */
+#define		N2S$K_CHECK_MSEC	1000				/* The idle lines are checked for a hangup this often */
 
 /*
  *  The limits for the validation of the has been configured parameters of a serial line
@@ -106,175 +128,56 @@ enum {
 #define		N2S$K_PORT_MAX		65535
 #define		N2S$K_IOTMO_MIN		1				/* An I/O timeout range, milliseconds		*/
 #define		N2S$K_IOTMO_MAX		600000
-#define		N2S$K_CONNLM_MIN	1				/* A backlog of the listening socket		*/
-#define		N2S$K_CONNLM_MAX	128
-
-
-
-/*
- *   DESCRIPTION: A nano-API to work with the ring buffers. The buffer keeps the octets stream
- *	in the order of arrival; the data and the free space are addressed by the contiguous
- *	chunks, so a chunk is passed to read()/write() directly, without an intermediate copy.
- *
- *	<head> - the oldest octet of the data, <tail> - the first free octet. The both pointers
- *	are equal both for the empty and for the full buffer, so the <fl_full> flag tells them apart.
- */
-typedef struct	n2s_ring_t {
-	int	sz,							/* A capacity of the buffer, octets		*/
-		head, tail,						/* See the description above			*/
-		fl_full;						/* 1: the buffer has no free space		*/
-	char	*data;							/* An address of the buffer itself		*/
-} N2S$_RING;
-
-#define	N2S$RING_DECL(r, ring_sz)  char r ## __data[ring_sz]; N2S$_RING r = {.sz = (ring_sz), .data = r ## __data};
-
+#define		N2S$K_CONNLM_MIN	1				/* <connlm>: one client per port, 1 only	*/
+#define		N2S$K_CONNLM_MAX	1
+#define		N2S$K_IDLETMO_MIN	1				/* <idletmo>, seconds				*/
+#define		N2S$K_IDLETMO_MAX	86400
 
 /*
- *   DESCRIPTION: Get an address and a length of the contiguous free space of the ring buffer.
- *
- *   INPUTS:
- *	a_ring:		A context of the ring buffer
- *
- *   OUTPUTS:
- *	a_free:		An address of the first free octet
- *
- *   RETURNS:
- *	A length of the contiguous free space, 0 - the buffer is full
+ *  The defaults of the settings which are taken for an absent or a bad value (a warning, CFG-W-...)
  */
-static inline int n2s$_ring_getfree (
-		N2S$_RING	*a_ring,
-			char	**a_free
-		)
-{
-	if ( a_ring->fl_full )
-		return 0;						/* No free space */
-
-
-	*a_free = a_ring->data + a_ring->tail;
-
-	/*
-		    Old --->>> New
-	 +-----+--------------------+----------------------+
-	 | Free|       Data         |  Free                |
-	 +-----+--------------------+----------------------+
-	       ^                    ^
-	      Head                Tail
-	*/
-	if ( a_ring->tail >= a_ring->head )
-		return a_ring->sz - a_ring->tail;
-
-
-	/*
-					 Old --->>> New
-	 +-----+--------------------+----------------------+
-	 | Data|       Free         |  Data                |
-	 +-----+--------------------+----------------------+
-	       ^                    ^
-	      Tail                Head
-	*/
-
-	return a_ring->head - a_ring->tail;
-}
-
+#define		N2S$K_BAUD_DEF		9600				/* <chars>, part by part			*/
+#define		N2S$K_DATABITS_DEF	8
+#define		N2S$K_PARITY_DEF	'N'
+#define		N2S$K_STOPBITS_DEF	1
+#define		N2S$K_CONNLM_DEF	1				/* <connlm>: one client per port		*/
+#define		N2S$K_IDLETMO_DEF	N2S$K_IDLETMO_MAX		/* <idletmo>: a console may be silent for hours	*/
+#define		N2S$K_TAKEOVER_DEF	1				/* <takeover>: a new client kicks the old one	*/
 
 /*
- *   DESCRIPTION: Declare that <a_count> octets of the free space has been filled by a data.
- *
- *   INPUTS:
- *	a_ring:		A context of the ring buffer
- *	a_count:	A count of the has been filled octets
- *
- *   OUTPUTS:
- *	a_ring:		<tail> and <fl_full> are updated
- *
- *   RETURNS:
- *	NONE
+ *  The relay of the octets between a TCP client and a serial line
  */
-static inline void n2s$_ring_adjfree (
-		N2S$_RING	*a_ring,
-			int	a_count
-		)
-{
-	if ( !a_count )
-		return;
-
-	a_ring->tail = (a_ring->tail + a_count) % a_ring->sz;
-	a_ring->fl_full = (a_ring->tail == a_ring->head);
-}
-
+#define		N2S$K_RAW_BUFSZ		4096				/* A relay buffer per direction, octets		*/
+#define		N2S$K_RAW_POLL_MSEC	1000				/* <g_exit_flag> and <idletmo> check interval	*/
+#define		N2S$K_RAW_STALL_SEC	10				/* A gone client's data: the line may not move this + <iotmo> */
+#define		N2S$K_RAW_STALL_STEP	2048				/* ... + the air time of this: TIOCOUTQ of an USB adapter falls by URBs */
+#define		N2S$K_RAW_LEFT_MSEC	5000				/* A session waits for CTS at the start, at most	*/
+#define		N2S$K_CTS_STEP_MSEC	5				/* CTS is off: check it again after this	*/
+#define		N2S$K_RAW_KAIDLE	30				/* TCP keepalive: idle seconds before probing	*/
+#define		N2S$K_RAW_KAINTVL	10				/* TCP keepalive: seconds between probes	*/
+#define		N2S$K_RAW_KACNT		3				/* TCP keepalive: unanswered probes = dead peer	*/
 
 /*
- *   DESCRIPTION: Get an address and a length of the contiguous data of the ring buffer.
- *
- *   INPUTS:
- *	a_ring:		A context of the ring buffer
- *
- *   OUTPUTS:
- *	a_data:		An address of the oldest octet of the data
- *
- *   RETURNS:
- *	A length of the contiguous data, 0 - the buffer is empty
+ *  The BREAK of a serial line: by IAC BRK of a TELNET client or by SEND BREAK of the control channel.
+ *  The kernel takes the duration in 100 msec units (TCSBRKP): a value is rounded up to them.
  */
-static inline int n2s$_ring_getdata (
-		N2S$_RING	*a_ring,
-			char	**a_data
-		)
-{
-	if ( (!a_ring->fl_full) && (a_ring->head == a_ring->tail) )
-		return 0;						/* No data in the buffer */
-
-
-	*a_data = a_ring->data + a_ring->head;
-
-	/*
-		    Old --->>> New
-	 +-----+--------------------+----------------------+
-	 | Free|       Data         |  Free                |
-	 +-----+--------------------+----------------------+
-	       ^                    ^
-	      Head                Tail
-	*/
-	if ( a_ring->head < a_ring->tail )
-		return	a_ring->tail - a_ring->head;
-
-
-	/*
-					 Old --->>> New
-	 +-----+--------------------+----------------------+
-	 | Data|       Free         |  Data                |
-	 +-----+--------------------+----------------------+
-	       ^                    ^
-	      Tail                Head
-	*/
-	return	a_ring->sz - a_ring->head;
-
-}
-
+#define		N2S$K_BRK_MSEC_DEF	300				/* The duration of a BREAK, msec		*/
+#define		N2S$K_BRK_MSEC_MIN	100
+#define		N2S$K_BRK_MSEC_MAX	5000
+#define		N2S$K_BRK_DRAIN_MSEC	2000				/* The output must leave the line before it, at most */
+#define		N2S$K_BRK_LOCK_MSEC	3000				/* SEND BREAK on a line which a session is taking */
+#define		N2S$K_BRK_WAIT_MSEC	(N2S$K_RAW_POLL_MSEC + 2000)	/* SEND BREAK: a relay session must take it in this */
+#define		N2S$K_BRK_HARD_MSEC	(N2S$K_BRK_DRAIN_MSEC + N2S$K_BRK_MSEC_MAX + 1000)	/* ... and send it in this more */
 
 /*
- *   DESCRIPTION: Declare that <a_count> octets of the data has been consumed.
- *
- *   INPUTS:
- *	a_ring:		A context of the ring buffer
- *	a_count:	A count of the has been consumed octets
- *
- *   OUTPUTS:
- *	a_ring:		<head> and <fl_full> are updated
- *
- *   RETURNS:
- *	NONE
+ *  The control channel (N2S-CTL): a local AF_UNIX socket, one AVProto TLV request per connection,
+ *  see src/ctlproto.h (the protocol), src/ctl.c and the n2s-ctl utility (src/n2s_ctl.c).
  */
-static inline void n2s$_ring_adjdata (
-		N2S$_RING	*a_ring,
-			int	a_count
-		)
-{
-	if ( !a_count )							/* Never clear <fl_full> for a nothing !	*/
-		return;
-
-	a_ring->head = (a_ring->head + a_count) % a_ring->sz;
-	a_ring->fl_full = 0;						/* Buffer got free space !!!			*/
-}
+#define		N2S$K_CTL_SOCK		"/var/run/net2serial.sock"	/* The default path: /CONTROL=<path> or NONE	*/
+#define		N2S$K_CTL_MODE		0660				/* Socket rights: the owner and the group only	*/
+#define		N2S$K_CTL_TMO_MSEC	5000				/* A client must send its request in this time	*/
+#define		N2S$K_CTL_POLL_MSEC	1000				/* <g_exit_flag> check interval			*/
+#define		N2S$K_CTL_DRAIN_SEC	10				/* RESTART: wait the sessions to end at most	*/
 
 
 
@@ -289,13 +192,14 @@ enum {
 
 
 /*
- *  A context of the serial line. The <lock> guards the <owner_sd> field only: the line itself
- *  is given to a single session at a time, see n2s$tty_acquire()/n2s$tty_release().
+ *  A context of the serial line. The <lock> is held by the session which relays the line (for the
+ *  whole session), by the open, the close and the periodic check of the line, and by SEND BREAK of
+ *  the control channel when no session runs. A session holds it for hours, so SEND BREAK hands its
+ *  request to the session under <brklock> (see n2s$tty_send_break()).
  */
 typedef struct	n2s_serial_t {
 		int	state;						/* Device state, see N2S$K_STATE_* constants	*/
-	pthread_mutex_t	lock;						/* Guards the <owner_sd> field below		*/
-		int	owner_sd;					/* A socket of the owning session, -1 - is free	*/
+	pthread_mutex_t	lock;						/* An exclusive use of the line, see above	*/
 
 		int	fd;						/* I/O descriptor for serial device		*/
 
@@ -309,7 +213,25 @@ typedef struct	n2s_serial_t {
 			databits,
 			parity,						/* 'N', 'E' or 'O'				*/
 			flow,						/* See the N2S$K_FLOW_* constants		*/
-			iotmo;						/* An I/O timeout for the line, milliseconds	*/
+			iotmo,						/* An I/O timeout for the line, milliseconds	*/
+			onebyte_usec;					/* The air time of one character, usec		*/
+
+		int	usbser,						/* A port of the usb-serial core, see s_tty_is_usbserial() */
+			cts_seen;					/* CTS has been seen on: an "off" of it can be trusted */
+		int	nodev;						/* The device is absent or lost: .fd = -1, reopen by .devname */
+		int	openerr;					/* errno of the last failed s_tty_open(), 0 - it has opened */
+		int	raw_left;					/* A session may have left its output, see s_tty_raw_leftover() */
+	struct timespec	raw_end,					/* CLOCK_MONOTONIC of the end of that session	*/
+			raw_wait;					/* - of the end of the last wait for CTS at a start */
+	struct timespec	reopen_ts;					/* CLOCK_MONOTONIC of the next reopen attempt	*/
+
+	pthread_mutex_t	brklock;					/* Guards the fields below			*/
+	pthread_cond_t	brkcond;					/* .brk_gen has changed or .relay has gone	*/
+		int	relay,						/* A RAW/TELNET session runs on the line	*/
+			brk_msec,					/* A request for the session, msec; 0 - none	*/
+			brk_busy,					/* The session has taken it and is sending it	*/
+			brk_sts;					/* The status of the last one sent by the session */
+		uint32_t brk_gen;					/* +1 for every request done by the session	*/
 
 	struct termios	savedtios,
 			tios;
@@ -318,15 +240,23 @@ typedef struct	n2s_serial_t {
 
 
 typedef struct	n2s_listener_t {
-		int	fd,						/* Network socket descriptor			*/
+		int	fd,						/* Network socket descriptor, -1 - not started	*/
 			proto,						/* IPPROTO_TCP					*/
-			iotmo,						/* A timeout of the network I/O, milliseconds	*/
-			connlm;						/* A backlog of the listening socket		*/
+			iotmo,						/* <iotmo>: is kept, not used			*/
+			connlm,						/* <connlm>: 1, one client per port		*/
+			idletmo,					/* <idletmo>: the idle session timeout, seconds	*/
+			mode,						/* N2S$K_MODE_RAW, _TELNET			*/
+			takeover,					/* A new client kicks the current one		*/
+			sessions;					/* Live sessions, __atomic_*() only		*/
+		uint32_t accepted,					/* Connections accepted / rejected since the	*/
+			rejected;					/* start, written by the dispatcher thread only	*/
 	struct sockaddr_in sk;						/* Socket address structure: TCP, 0.0.0.0:502	*/
 		char	target[N2S$K_TTY_DEVNAME + 1];			/* "COM1", "/dev/ttyS0"				*/
 
 	N2S$_SERIAL	*serial;					/* A context to has been defined serial device	*/
 
+	pthread_mutex_t	rawlock;					/* Guards .rawsess				*/
+	struct n2s_session_t *rawsess;					/* The current session, NULL - none		*/
 } N2S$_LISTENER;
 
 
@@ -334,29 +264,51 @@ typedef struct	n2s_listener_t {
 typedef struct	n2s_session_t {
 		int	state;						/* Session state, see N2S$K_STATE_* constants	*/
 
-	struct timespec	lastio_ts;					/* Timestamp of last I/O operation on the session */
-
 		int	sd;						/* Network socket descriptor			*/
 	struct sockaddr_in sk;						/* Socket address structure			*/
 		char	ep[64];						/* "aa.bb.cc.dd:port" ASCII string		*/
 
-		int	iotmo;						/* A timeout of the network I/O, milliseconds	*/
-
 	N2S$_SERIAL	*target;					/* A serial line this session is bound to	*/
+	N2S$_LISTENER	*listener;					/* The listener which has accepted the session	*/
+
+	/*
+	 * The registry of the live sessions (N2S-NET, see n2s$net_sess_walk()): what the control channel
+	 * shows and resets. The counters have a single writer - the session's own thread - and are read
+	 * by the control thread under the registry lock by an atomic load (a torn read of a 64 bits
+	 * value on a 32 bits CPU may at worst glitch a displayed number once).
+	 */
+	struct n2s_session_t *reg_next,					/* The registry list, under the registry lock	*/
+			*reg_prev;
+		uint32_t id;						/* A session id: 1, 2, 3 ... never reused	*/
+		time_t	start;						/* CLOCK_REALTIME of the accept()		*/
+		int	reset;						/* Is reset by the operator (RESET CONNECTIONS)	*/
+		uint64_t nrx,						/* Octets from the client to the line		*/
+			ntx;						/* Octets from the line to the client		*/
 } N2S$_SESSION;
 
 
 int	n2s$net_start_listeners (void);
 int	n2s$net_stop_listeners (void);
+int	n2s$net_sess_walk (int (*a_actrtn) (N2S$_SESSION *a_session, void *a_arg), void *a_arg);
+int	n2s$net_sess_count (void);
 
+int	n2s$ctl_start (const ASC *a_path);
+int	n2s$ctl_stop (void);
 
 int	n2s$tty_open (N2S$_SERIAL *a_serial);
 int	n2s$tty_close (N2S$_SERIAL *a_serial);
-int	n2s$tty_acquire (N2S$_SERIAL *a_serial, int a_sd, int *a_owner_sd);
-int	n2s$tty_release (N2S$_SERIAL *a_serial, int a_sd);
-int	n2s$tty_flush (const N2S$_SERIAL *a_serial);
-int	n2s$tty_tx (const N2S$_SERIAL *a_serial, N2S$_RING *a_buf_dsc);
-int	n2s$tty_rx (const N2S$_SERIAL *a_serial, N2S$_RING *a_buf_dsc);
+int	n2s$tty_check (N2S$_SERIAL *a_serial);
+int	n2s$tty_speed_ok (int a_speed);
+int	n2s$tty_raw_relay (N2S$_SERIAL *a_serial, int a_sd, int a_idletmo, int a_telnet, uint64_t *a_net2tty, uint64_t *a_tty2net);
+int	n2s$tty_send_break (N2S$_SERIAL *a_serial, int a_msec, int *a_relay);
+const char * n2s$tty_flow2str (int a_flow);
+
+
+/*
+ * Set by the signal handler of N2S-MAIN (SIGTERM/SIGINT/SIGQUIT, SIGUSR1), read by every thread: volatile
+ * sig_atomic_t, so that each test reads the memory. Defined in N2S-MAIN (g_trace - in the n2s-ctl utility too).
+ */
+extern	volatile sig_atomic_t	g_exit_flag, g_trace;
 
 #ifdef __cplusplus
 }

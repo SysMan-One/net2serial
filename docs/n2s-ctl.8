@@ -1,0 +1,50 @@
+.TH N2S-CTL 8
+.SH NAME
+n2s-ctl \- monitor and control the net2serial gateway
+.SH SYNOPSIS
+.B n2s-ctl SHOW
+.RB { CONNECTIONS | LINES | GATEWAY }
+.RI [ /CONTINUOUS [ =seconds ]]
+.br
+.B n2s-ctl RESET CONNECTIONS
+.RI { id | address | address:port | /ALL }
+.br
+.B n2s-ctl RESTART GATEWAY
+.RI [ /WAIT= seconds " | " /NOWAIT ]
+.br
+.B n2s-ctl SEND BREAK
+.RI { device | line }
+.RI [ /DURATION= msec ]
+.br
+.B n2s-ctl HELP
+.SH DESCRIPTION
+Communicate with a running net2serial gateway through its local control socket.
+SHOW displays clients, serial lines or gateway status.
+RESET disconnects selected clients.
+RESTART validates the settings and restarts the running gateway.
+SEND BREAK sends a BREAK to a serial line: the last part of its device name
+(ttyUSB1; a full one in double quotes) or its number in SHOW LINES.
+The words may be shortened: sho conn, sho gw, reset conn 7, restart gw, send br 0.
+SERIALS is the same as LINES, GW is the same as GATEWAY.
+.SH OPTIONS
+.TP
+.BI /SOCKET= path
+Connect to
+.I path
+instead of /var/run/net2serial.sock (the /CONTROL= of the gateway).
+.TP
+.RI /CONTINUOUS[ =seconds ]
+Refresh SHOW output until interrupted, default every 2 seconds.
+.TP
+.BI /WAIT= seconds
+Wait for the gateway to restart, default 30.
+.TP
+.B /NOWAIT
+Do not wait for the gateway to restart.
+.TP
+.BI /DURATION= msec
+The length of the BREAK, 100 to 5000, default 300, rounded up to 100.
+.SH EXIT STATUS
+0 on success, 1 on a failure (the reason is told by a %N2S message).
+.SH SEE ALSO
+The User Guide of net2serial: share/doc/net2serial/UserGuide_EN.md, chapter 4.3.

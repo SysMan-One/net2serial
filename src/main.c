@@ -1,6 +1,6 @@
 #define	__MODULE__	"N2S-MAIN"
-#define	__IDENT__	"X.00-06ECO01"
-#define	__REV__		"00.06.01"
+#define	__IDENT__	"X.00-08"
+#define	__REV__		"00.08.00"
 
 /*
 **++
@@ -21,10 +21,14 @@
 **  USAGE:
 **	$ net2serial [options]
 **		options:
-**			/TRACE		- enable extensible debug diagnostic output
-**			/LOGFILE	- a file name for the logfile
-**			/LOGSIZE	- a limit of logfile in octets
-**			/SETTINGS	- configuration option for network and serial stuff
+**			/SETTINGS=<file>	- the settings file: serial lines and network listeners
+**			/CONFIG=<file>		- a configuration options file
+**			/TRACE			- enable extensible debug diagnostic output
+**			/LOGFILE=<file>		- a file name for the logfile
+**			/LOGSIZE=<number>	- a limit of logfile in octets
+**			/CONTROL=<path>		- the control channel socket (n2s-ctl), NONE - off;
+**						  default /var/run/net2serial.sock
+**			/CHECK			- check the settings and exit (the exit status says)
 **
 **  MODIFICATION HISTORY:
 **
@@ -67,6 +71,50 @@
 **				code was doing the same by hand: $ISINRANGE() for the range validation,
 **				$ARRSZ() for the message catalogue size.
 **
+**	04-DEC-2026	CLD	X.00-07 / REV: 00.07.00 - The settings file is read by yaLIBCFG (1.4 at least,
+**				was libconfig) and checked by a schema (s_cfg_settings[]) as mbus-gw-t2r does:
+**				the types, the ranges, the keywords of <flow>, a setting nobody knows (a typo),
+**				a missing <device>/<chars>/<bind>/<target>, a duplicate <device>, and by the
+**				check routines <chars>, <bind> and a <target> which is not a <device> of
+**				<serials>. Every problem is told at once with its file, line and column
+**				(CFG-E-...), a single error refuses the whole file (CFGREJECT) - an illformed
+**				record was skipped and the gateway went on with the rest. A bad value of a
+**				setting which has a default is a warning (CFG-W-..., CFG$M_FALLBACK) and the
+**				default is taken (CFGDEFAULTS): <chars> part by part (CHARSDEF), <flow>,
+**				<iotmo>, <rs485>, <desc> of a serial; <connlm>, <iotmo> of a listener.
+**				<chars> and <bind> are parsed by $SCAN_FAO of StarLet 1.9.1+ (was sscanf(),
+**				atoi(), inet_pton()): every number is read in full and must fit its type, the
+**				whole value is consumed - a sign, a trailing junk, an overflowing number are
+**				refused now. New limits: <rs485> is 0..1, more than 128 serials or listeners
+**				refuse the file (was: the rest was ignored), a <device> or a <target> longer
+**				than 64 characters is refused (was: cut). The XONXOFF/RTSCTS spellings of
+**				<flow> are kept. The $LOG() calls are replaced by the coded messages (N2S-MSGS).
+**				StarLet 1.9.11 is required by the build (CMakeLists.txt).
+**
+**	04-DEC-2026	CLD	X.00-08 / REV: 00.08.00 - What mbus-gw-t2r V.01-05 has for its RAW listener mode, its
+**				TELNET mode and its control channel (see N2S-TTY, N2S-NET, N2S-CTL, the n2s-ctl
+**				utility). The new keys of a listener: <mode> ("RAW" - the default, "TELNET": the Telnet
+**				framing, IAC BRK is a BREAK of the line), <takeover> (1 - the default: a new client
+**				takes the line over from the current one; 0 - it is rejected, RAWBUSY), <idletmo> (the
+**				idle session timeout, seconds, default and maximum 86400; was 1200 for everybody).
+**				<connlm> is 1 only (one client per port): another value is a warning and 1 is taken
+**				(it was the backlog of listen(), which is N2S$K_LISTEN_BACKLOG now); <iotmo> of a
+**				listener is kept and not used. A serial line belongs to one listener: two listeners
+**				with the same <target> refuse the settings (s_cfg_chk_listeners(); a second client
+**				was DEVBUSY). A speed of <chars> must be a line rate of the build (n2s$tty_speed_ok();
+**				any number 50..4000000 was taken, the tty took 9600 for another). The new options
+**				/CONTROL=<path> (the control channel, default N2S$K_CTL_SOCK, NONE - off; opened after the
+**				listeners are up and closed at the exit) and /CHECK (parse the settings, CHECKOK, exit) -
+**				RESTART GATEWAY runs it first; an accepted RESTART raises <g_restart_flag>: main() waits
+**				the sessions to end (N2S$K_CTL_DRAIN_SEC at most), closes the listeners and the lines and
+**				every descriptor above stderr, then execv("/proc/self/exe") with the saved command line -
+**				the same PID (RESTARTING, EXECERR). The lock and the condition of SEND BREAK of a serial
+**				are set up here (.brkcond by CLOCK_MONOTONIC), so is the air time of a character
+**				(.onebyte_usec, RAWSTALL). s_init_sig_handler(): sigaction() (SA_RESTART, the handled
+**				signals blocked while one is served, SIGERR), was signal(); <g_exit_flag>, <g_trace> are
+**				volatile sig_atomic_t (defs.h). The /CONFIG, /LOGFILE, /SETTINGS values take
+**				ASC$K_SZ - 1 octets at most (the ASC keeps its NUL). LSNADDED shows the mode and <idletmo>.
+**
 **--
 */
 
@@ -79,7 +127,7 @@
 #include	<ctype.h>
 #include	<errno.h>
 #include	<unistd.h>
-#include	<libconfig.h>
+#include	<stdarg.h>
 
 
 #define		__FAC__	"NET2SER"
@@ -88,6 +136,7 @@
 #include	"utility_routines.h"
 #include	"defs.h"
 #include	"msgs.h"
+#include	"yalibcfg.h"						/* After __FAC__: it brings utility_routines.h	*/
 
 
 #ifndef	__ARCH__NAME__
@@ -112,7 +161,7 @@ static	EMSG_RECORD __n2s_msgs__ [] = {					/* Create array of message records */
 	 * frame is prefixed by __util$putmsg*() itself (see the .facname below), so the final
 	 * output line looks like: %N2S-E-DEVOPNERR, <the record text>
 	 */
-	#define	$DEF_MSG(f, s, c, t)	{ f##$__##c, 0, { #c ", " t } },
+	#define	$DEF_MSG(f, s, c, t)	{ .sts = f##$__##c, .textl = 0, .text = #c ", " t },	/* The rest is stamped by __util$inimsg() */
 	__DEF_MESSAGES__
 	#undef	$DEF_MSG
 };
@@ -129,12 +178,24 @@ static	EMSG_RECORD_DESC __n2s_msgs_desc__  = {
 
 ASC	g_logfspec = {0, {0}},
 	g_confspec = {0, {0}},
-	g_settings = {0, {0}}
+	g_settings = {0, {0}},
+	g_ctlsock = {$ASCINI(N2S$K_CTL_SOCK)}				/* /CONTROL=<path>, NONE - off		*/
 	;
 
 
-int	g_exit_flag = 0,						/* Global flag 'all must to be stop'	*/
+volatile sig_atomic_t	g_exit_flag = 0,				/* Global flag 'all must to be stop'	*/
 	g_trace = 0;							/* A flag to produce extensible logging	*/
+
+_Static_assert (sizeof(sig_atomic_t) == sizeof(int), "OPTS$K_OPT of /TRACE stores an int into g_trace");
+
+int	g_restart_flag = 0,						/* RESTART GATEWAY: re-exec after the exit	*/
+	g_check = 0;							/* /CHECK: check the settings and exit	*/
+
+time_t	g_start_time;							/* SHOW GATEWAY: the uptime		*/
+const ASC  g_n2s_ident = {$ASCINI(__IDENT__)},				/* SHOW GATEWAY: the revision		*/
+	g_n2s_rev = {$ASCINI(__REV__)};
+
+static char	**s_argv;						/* A copy of the command line: RESTART	*/
 
 int	g_logsize = 0							/* A size in octets of the log file */
 	;
@@ -149,18 +210,16 @@ int		g_listeners_nr;						/* Count of records in the table */
 
 
 
-config_t	g_cfg;							/* Lib Config API context */
-
-
-
 static const OPTS g_optstbl [] =					/* General CLI options		*/
 {
-	{{$ASCINI("config")},	&g_confspec, ASC$K_SZ,		OPTS$K_CONF},
-	{{$ASCINI("trace")},	&g_trace, 0,			OPTS$K_OPT},
-	{{$ASCINI("logfile")},	&g_logfspec, ASC$K_SZ,		OPTS$K_STR},
+	{{$ASCINI("config")},	&g_confspec, ASC$K_SZ - 1,	OPTS$K_CONF},
+	{{$ASCINI("trace")},	(void *) &g_trace, 0,		OPTS$K_OPT},	/* Before the threads: no race	*/
+	{{$ASCINI("logfile")},	&g_logfspec, ASC$K_SZ - 1,	OPTS$K_STR},
 	{{$ASCINI("logsize")},	&g_logsize, 0,			OPTS$K_INT},
 
-	{{$ASCINI("settings")},	&g_settings,  ASC$K_SZ,		OPTS$K_STR},
+	{{$ASCINI("settings")},	&g_settings,  ASC$K_SZ - 1,	OPTS$K_STR},
+	{{$ASCINI("control")},	&g_ctlsock,  ASC$K_SZ - 1,	OPTS$K_STR},
+	{{$ASCINI("check")},	&g_check, 0,			OPTS$K_OPT},
 
 	OPTS_NULL
 };
@@ -174,6 +233,8 @@ const char	help [] = { "Usage:\n" \
 	"\t/LOGFILE=<file>    a specification of file to accept logging\n" \
 	"\t/LOGSIZE=<number>  a maximum size of file in octets\n" \
 	"\t/SETTINGS=<file>   a run-time configuration for the network stuff and the serial devices\n" \
+	"\t/CONTROL=<path>    the control socket for n2s-ctl, NONE - off (default " N2S$K_CTL_SOCK ")\n" \
+	"\t/CHECK             check the settings file and exit\n" \
 
 	"\n\tExample of usage:\n\t $ %s -config=n2s_config.conf /settings=n2s_settings.conf /trace\n" };
 
@@ -187,8 +248,12 @@ const char	help [] = { "Usage:\n" \
  *   OUTPUTS:
  *	a_serial:	A returned serial context
  *
+ *   IMPLICIT INPUTS:
+ *	g_serials, g_serials_nr
+ *
  *   RETURNS:
- *	condition code
+ *	STS$K_SUCCESS	- the device has been found
+ *	N2S$__TGTNDEF	- the device has not been defined (signalled)
  */
 static int s_settings_find_n_get_serial (
 			const	char	*a_target,
@@ -205,453 +270,919 @@ static int s_settings_find_n_get_serial (
 			return	*a_serial = &g_serials[i], STS$K_SUCCESS;
 		}
 
-	return	$LOG(STS$K_ERROR, "Target device <%s> has not been defined", a_target);
+	return	$PUTMSG_FAO(N2S$__TGTNDEF, a_target);
 }
 
 
+
+
 /*
- *   DESCRIPTION: Translate a flow control mnemonic from the settings file to the internal
- *	representative.
+ * The schema of the settings file (yaLIBCFG, cfg$validate()): every setting with its type, range or
+ * keywords; a setting the schema does not know is an error (a typo never passes in silence). The
+ * cross checks are the check routines below. The whole file is checked before anything is applied
+ * and every problem is told with its file, line and column; a single error refuses the file. A
+ * setting marked CFG$M_FALLBACK has a default: a bad value of it is a warning (CFG-W-...) and the
+ * default is taken (cfg$get_*() gives CFG$_FALLBACK). Those without the flag have no sensible
+ * default - a device, an address, a target.
+ */
+static const CFG$KEYWORD	s_cfg_flow_kwd[] =				/* <flow> of a serial, regardless of case */
+{
+	{ "NONE",	N2S$K_FLOW_NONE },
+	{ "XON/XOFF",	N2S$K_FLOW_XONXOFF },
+	{ "XONXOFF",	N2S$K_FLOW_XONXOFF },					/* The spellings accepted since X.00-05	*/
+	{ "RTS/CTS",	N2S$K_FLOW_RTSCTS },
+	{ "RTSCTS",	N2S$K_FLOW_RTSCTS },
+	{ NULL,		0 }
+};
+
+static const char *	s_flow_name[N2S$K_FLOW_EOL] = { "NONE", "XON/XOFF", "RTS/CTS" };	/* Indexed by N2S$K_FLOW_*	*/
+
+static const CFG$KEYWORD	s_cfg_mode_kwd[] =				/* <mode> of a listener, regardless of case */
+{
+	{ "RAW",	N2S$K_MODE_RAW },
+	{ "TELNET",	N2S$K_MODE_TELNET },
+	{ NULL,		0 }
+};
+
+static unsigned	s_cfg_chk_chars (CFG$NODE *, void *, char *, uint32_t, uint32_t *);
+static unsigned	s_cfg_chk_bind (CFG$NODE *, void *, char *, uint32_t, uint32_t *);
+static unsigned	s_cfg_chk_listener (CFG$NODE *, void *, char *, uint32_t, uint32_t *);
+static unsigned	s_cfg_chk_listeners (CFG$NODE *, void *, char *, uint32_t, uint32_t *);
+
+static const CFG$SCHEMA	s_cfg_serial[] =					/* An element of <serials> */
+{
+	{ .name = "desc",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_FALLBACK, .help = "a free text" },
+	{ .name = "device",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_KEY | CFG$M_LENGTH, .min = 1, .max = N2S$K_TTY_DEVNAME,
+		.help = "the device file of the serial port" },
+	{ .name = "chars",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_REQUIRED | CFG$M_FALLBACK, .check = s_cfg_chk_chars,
+		.help = "speed, data bits, parity, stop bits" },
+	{ .name = "flow",	.type = CFG$K_TYPE_KWD,		.flags = CFG$M_FALLBACK, .kwd = s_cfg_flow_kwd, .help = "the flow control" },
+	{ .name = "iotmo",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = N2S$K_IOTMO_MIN, .max = N2S$K_IOTMO_MAX,
+		.help = "the I/O timeout, msec" },
+	{ .name = "rs485",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = 0, .max = 1 },
+	{ .name = NULL }
+};
+
+static const CFG$SCHEMA	s_cfg_listener[] =					/* An element of <listeners> */
+{
+	{ .name = "bind",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_REQUIRED, .check = s_cfg_chk_bind,
+		.help = "TCP:<address>:<port>" },
+	{ .name = "target",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_REQUIRED | CFG$M_LENGTH, .min = 1, .max = N2S$K_TTY_DEVNAME,
+		.help = "the <device> of a serial" },
+	{ .name = "connlm",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = N2S$K_CONNLM_MIN, .max = N2S$K_CONNLM_MAX,
+		.help = "one client per port: 1 only" },
+	{ .name = "iotmo",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = N2S$K_IOTMO_MIN, .max = N2S$K_IOTMO_MAX,
+		.help = "kept, not used" },
+	{ .name = "idletmo",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = N2S$K_IDLETMO_MIN, .max = N2S$K_IDLETMO_MAX,
+		.help = "the idle session timeout, seconds" },
+	{ .name = "mode",	.type = CFG$K_TYPE_KWD,		.kwd = s_cfg_mode_kwd, .help = "RAW or TELNET" },
+	{ .name = "takeover",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = 0, .max = 1,
+		.help = "1 - a new client takes the line over, 0 - it is rejected" },
+	{ .name = NULL }
+};
+
+static const CFG$SCHEMA	s_cfg_serial_elem = { .type = CFG$K_TYPE_GROUP, .sub = s_cfg_serial };
+static const CFG$SCHEMA	s_cfg_listener_elem = { .type = CFG$K_TYPE_GROUP, .sub = s_cfg_listener, .check = s_cfg_chk_listener };
+
+static const CFG$SCHEMA	s_cfg_settings[] =					/* The file */
+{
+	{ .name = "listeners",	.type = CFG$K_TYPE_LIST,	.flags = CFG$M_REQUIRED | CFG$M_COUNT, .min = 1, .max = N2S$K_MAX_LISTENERS,
+		.sub = &s_cfg_listener_elem, .check = s_cfg_chk_listeners },
+	{ .name = "serials",	.type = CFG$K_TYPE_LIST,	.flags = CFG$M_REQUIRED | CFG$M_COUNT, .min = 1, .max = N2S$K_MAX_SERIALS,
+		.sub = &s_cfg_serial_elem },
+	{ .name = NULL }
+};
+
+
+
+/*
+ *   DESCRIPTION: Put the text of a refusal into the buffer of a check routine.
  *
  *   INPUTS:
- *	a_str:		A mnemonic: "NONE", "XON/XOFF", "RTS/CTS"
+ *	a_msgsz:	The size of the buffer
+ *	a_fmt, ...:	A vsnprintf() format and its arguments (the text, not a message: the library
+ *			puts it out as CFG-E-CHECK with the place in the file)
  *
  *   OUTPUTS:
- *	a_flow:		A flow control discipline, see the N2S$K_FLOW_* constants
+ *	a_msg:		The text
+ *	a_msglen:	Its length
  *
  *   RETURNS:
- *	condition code
+ *	STS$K_ERROR (always: the value is refused)
  */
-static int s_settings_str2flow (
-			const char	*a_str,
-				int	*a_flow
-		)
+static unsigned	s_cfg_refuse (
+			char	*a_msg,
+			uint32_t a_msgsz,
+			uint32_t *a_msglen,
+		const	char	*a_fmt,
+			...
+			)
 {
-	if ( !strcasecmp(a_str, "NONE") )
-		return	*a_flow = N2S$K_FLOW_NONE, STS$K_SUCCESS;
+va_list	l_ap;
+int	l_len;
 
-	if ( (!strcasecmp(a_str, "XON/XOFF")) || (!strcasecmp(a_str, "XONXOFF")) )
-		return	*a_flow = N2S$K_FLOW_XONXOFF, STS$K_SUCCESS;
+	va_start(l_ap, a_fmt);
+	l_len = vsnprintf(a_msg, a_msgsz, a_fmt, l_ap);
+	va_end(l_ap);
 
-	if ( (!strcasecmp(a_str, "RTS/CTS")) || (!strcasecmp(a_str, "RTSCTS")) )
-		return	*a_flow = N2S$K_FLOW_RTSCTS, STS$K_SUCCESS;
-
-	*a_flow = N2S$K_FLOW_NONE;
+	*a_msglen = (l_len < 0) ? 0 : ((uint32_t) l_len >= a_msgsz) ? a_msgsz - 1 : (uint32_t) l_len;
 
 	return	STS$K_ERROR;
 }
 
 
+/*
+ *   DESCRIPTION: Take a string of a node, collapsed (the blanks are dropped) into a local buffer.
+ *
+ *   INPUTS:
+ *	a_base:		The node, or the group of the setting
+ *	a_path:		The setting in a_base, NULL - a_base itself
+ *	a_bufsz:	The size of a_buf
+ *
+ *   OUTPUTS:
+ *	a_buf:		The collapsed string, zero-terminated
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, STS$K_ERROR (too long), CFG$_NOTFOUND, CFG$_TYPE;
+ *	CFG$_FALLBACK - a bad value of a CFG$M_FALLBACK setting, a_buf has it all the same
+ */
+static unsigned	s_cfg_collapsed (
+		CFG$NODE	*a_base,
+	const	char		*a_path,
+		char		*a_buf,
+		size_t		a_bufsz
+			)
+{
+const char *l_str = "";
+uint32_t l_len = 0;							/* CFG$_FALLBACK of another type: no value, "" */
+unsigned l_sts;
+
+	if ( !(1 & (l_sts = cfg$get_string(a_base, a_path, &l_str, &l_len))) && (l_sts != CFG$_FALLBACK) )
+		return	l_sts;
+
+	if ( l_len >= a_bufsz )
+		return	STS$K_ERROR;
+
+	memcpy(a_buf, l_str, l_len);
+	a_buf[l_len] = '\0';
+	__util$collapse(a_buf, l_len);						/* "115200, 8, N, 1" -> "115200,8,N,1" */
+
+	return	l_sts;
+}
 
 
 /*
- *  DESCRIPTION: Process settings for serial communication devices with validation, fill global
- *	table of serial devices by new records. An illformed record is rejected with a diagnostic,
- *	the processing is continued from the next one.
+ * The values of the settings file read by $SCAN_FAO (StarLet 1.9.1+), after s_cfg_collapsed() has dropped the
+ * blanks: strict - no sign, every digit counted, the number must fit its type, the whole value is consumed.
+ * A literal matches either case of a letter ("tcp:" too). The ranges of the numbers are checked by the
+ * callers, so that the reason of a refusal names the part.
+ */
+#define	N2S$K_SCAN_CHARS	"!UL,!UL,!1AZ,!UL"				/* <chars>: "9600,8,N,1"			*/
+#define	N2S$K_SCAN_CHARSNUM	"!UL{#,#}"					/* A part of a bad <chars>, its range given	*/
+#define	N2S$K_SCAN_BIND		"TCP:!%I:!UL"					/* <bind>: "TCP:0.0.0.0:502"			*/
+#define	N2S$K_SCAN_UDP		"UDP:!+"					/* <bind> of the not implemented UDP		*/
+
+
+/*
+ *   DESCRIPTION: Tell a failure status of $SCAN_FAO in words, for the reason of a refused value.
+ *
+ *   INPUTS:
+ *	a_sts:		The status, FAO$K_*
+ *
+ *   RETURNS:
+ *	The text, a constant
+ */
+static const char *	s_scan_why (
+		int	a_sts
+			)
+{
+	switch ( a_sts )
+		{
+		case	FAO$K_NOMATCH:	return	"unexpected character";
+		case	FAO$K_BADFLD:	return	"malformed field";
+		case	FAO$K_RANGE:	return	"number too large";
+		case	FAO$K_TRAIL:	return	"junk at the end";
+		case	FAO$K_EOS:	return	"too short";
+		case	FAO$K_TOOLONG:	return	"field too long";
+		}
+
+	return	"bad control string";
+}
+
+
+/*
+ *   DESCRIPTION: The column in a value as it is written of an offset in its collapsed form: s_cfg_collapsed() has
+ *	dropped the blanks (isspace()), the user sees them. An offset at the end of the collapsed form is the column
+ *	after the value.
+ *
+ *   INPUTS:
+ *	a_raw:		The value as it is written, NULL - the collapsed form is all there is
+ *	a_rawlen:	Its length
+ *	a_pos:		The offset in the collapsed form
+ *
+ *   RETURNS:
+ *	The column, from 1
+ */
+static unsigned	s_rawcol (
+	const	char		*a_raw,
+		uint32_t	a_rawlen,
+		size_t		a_pos
+			)
+{
+uint32_t	i;
+
+	if ( !a_raw )
+		return	(unsigned) a_pos + 1;
+
+	for ( i = 0; i < a_rawlen; i++ )
+		if ( !isspace((unsigned char) a_raw[i]) && !a_pos-- )
+			break;
+
+	return	i + 1;
+}
+
+
+/*
+ *   DESCRIPTION: Parse <chars> of a serial: "speed, data bits, parity, stop bits", range checked. The reason of a
+ *	refusal is short, what is wrong first, the hint after "; " (yaLIBCFG puts it into a record of 160 octets with
+ *	the path of the setting and cuts a longer one from the end).
+ *
+ *   INPUTS:
+ *	a_chars:	The collapsed string
+ *	a_raw, a_rawlen: The value as it is written, for the column of a refusal; NULL - none
+ *	a_whysz:	The size of a_why
+ *
+ *   OUTPUTS:
+ *	a_speed, a_databits, a_parity, a_stopbits:	The values (the parity is in upper case)
+ *	a_why:		The reason of a refusal
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, STS$K_ERROR - see a_why
+ */
+static int	s_chars_parse (
+	const	char	*a_chars,
+	const	char	*a_raw,
+		uint32_t a_rawlen,
+		int	*a_speed,
+		int	*a_databits,
+		char	*a_parity,
+		int	*a_stopbits,
+		char	*a_why,
+		size_t	a_whysz
+			)
+{
+uint32_t l_speed, l_databits, l_stopbits;
+size_t	l_pos = 0;
+char	l_parity[2];
+int	l_sts;
+
+	if ( !(1 & (l_sts = $SCAN_FAO(N2S$K_SCAN_CHARS, a_chars, strlen(a_chars), &l_pos,
+			$U32(&l_speed), $U32(&l_databits), sizeof(l_parity), $CHARP(l_parity), $U32(&l_stopbits)))) )
+		return	snprintf(a_why, a_whysz, "column %u of the value: %s; expected \"speed, data bits, parity, stop bits\"",
+				s_rawcol(a_raw, a_rawlen, l_pos), s_scan_why(l_sts)), STS$K_ERROR;
+
+	if ( (l_speed < N2S$K_BAUD_MIN) || (l_speed > N2S$K_BAUD_MAX) )		/* Not $ISINRANGE(): it takes an int */
+		return	snprintf(a_why, a_whysz, "speed %u is out of range %d..%d", l_speed, N2S$K_BAUD_MIN, N2S$K_BAUD_MAX), STS$K_ERROR;
+
+	if ( !n2s$tty_speed_ok((int) l_speed) )					/* 9601: the tty has no such line rate */
+		return	snprintf(a_why, a_whysz, "speed %u is not a line rate; e.g. 1200, 9600, 19200, 115200", l_speed), STS$K_ERROR;
+
+	if ( (l_databits < N2S$K_DATABITS_MIN) || (l_databits > N2S$K_DATABITS_MAX) )
+		return	snprintf(a_why, a_whysz, "data bits %u is out of range %d..%d", l_databits, N2S$K_DATABITS_MIN, N2S$K_DATABITS_MAX),
+				STS$K_ERROR;
+
+	if ( (l_stopbits < N2S$K_STOPBITS_MIN) || (l_stopbits > N2S$K_STOPBITS_MAX) )
+		return	snprintf(a_why, a_whysz, "stop bits %u is out of range %d..%d", l_stopbits, N2S$K_STOPBITS_MIN, N2S$K_STOPBITS_MAX),
+				STS$K_ERROR;
+
+	switch ( *a_parity = (char) toupper ((unsigned char) l_parity[0]) )
+		{
+		case	'N':
+		case	'E':
+		case	'O':
+			*a_speed = (int) l_speed;
+			*a_databits = (int) l_databits;
+			*a_stopbits = (int) l_stopbits;
+			return	STS$K_SUCCESS;
+		}
+
+	return	snprintf(a_why, a_whysz, "parity '%c' is unknown, allowed: N, E, O", *a_parity), STS$K_ERROR;
+}
+
+
+/*
+ *   DESCRIPTION: Take a number of a part of a bad <chars>: all of it is decimal digits, the value is in the range.
+ *
+ *   INPUTS:
+ *	a_part:		The part, ASCIZ, "" - none
+ *	a_lo, a_hi:	The range
+ *
+ *   OUTPUTS:
+ *	a_val:		The number, not changed on a failure
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, FAO$K_* - not usable
+ */
+static int	s_chars_num (
+	const	char		*a_part,
+		uint32_t	a_lo,
+		uint32_t	a_hi,
+		uint32_t	*a_val
+			)
+{
+uint32_t l_val;
+int	l_sts;
+
+	/* Into a local: a number followed by junk ("8x") is stored by $SCAN_FAO before FAO$K_TRAIL */
+	if ( 1 & (l_sts = $SCAN_FAO(N2S$K_SCAN_CHARSNUM, a_part, strlen(a_part), NULL, a_lo, a_hi, $U32(&l_val))) )
+		*a_val = l_val;
+
+	return	l_sts;
+}
+
+
+/*
+ *   DESCRIPTION: Take what is good of a <chars> the schema found bad (CFG$M_FALLBACK): every part that
+ *	is not usable - missing, not a number, out of range, not a line rate - is the default of its own (N2S$K_BAUD_DEF,
+ *	_DATABITS_DEF, _PARITY_DEF, _STOPBITS_DEF), the others stay.
+ *
+ *   INPUTS:
+ *	a_chars:	The collapsed string, "" - none at all
+ *	a_whysz:	The size of a_why
+ *
+ *   OUTPUTS:
+ *	a_speed, a_databits, a_parity, a_stopbits:	The values (the parity is in upper case)
+ *	a_why:		The parts the defaults are taken for: "speed, parity"
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS
+ */
+static int	s_chars_lenient (
+	const	char	*a_chars,
+		int	*a_speed,
+		int	*a_databits,
+		char	*a_parity,
+		int	*a_stopbits,
+		char	*a_why,
+		size_t	a_whysz
+			)
+{
+static const char *s_part[4] = { "speed", "data bits", "parity", "stop bits" };
+char	l_f[4][32];
+const char *l_p = a_chars, *l_c;
+size_t	l_len, l_wlen = 0;
+uint32_t l_v;
+int	l_ok[4] = { 0 }, l_n;
+
+	for ( l_n = 0; (l_n < 4) && *l_p; l_n++ )
+		{
+		l_len = (l_c = strchr(l_p, ',')) ? (size_t) (l_c - l_p) : strlen(l_p);
+
+		if ( l_len >= sizeof(l_f[0]) )
+			l_len = 0;						/* Too long for a part: not usable	*/
+
+		memcpy(l_f[l_n], l_p, l_len);
+		l_f[l_n][l_len] = '\0';
+		l_p = l_c ? l_c + 1 : l_p + strlen(l_p);
+		}
+
+	for ( int i = l_n; i < 4; i++ )
+		l_f[i][0] = '\0';
+
+	*a_speed = N2S$K_BAUD_DEF;
+	*a_databits = N2S$K_DATABITS_DEF;
+	*a_parity = N2S$K_PARITY_DEF;
+	*a_stopbits = N2S$K_STOPBITS_DEF;
+
+	if ( (l_ok[0] = ((1 & s_chars_num(l_f[0], N2S$K_BAUD_MIN, N2S$K_BAUD_MAX, &l_v)) && n2s$tty_speed_ok((int) l_v))) )
+		*a_speed = (int) l_v;
+
+	if ( (l_ok[1] = (1 & s_chars_num(l_f[1], N2S$K_DATABITS_MIN, N2S$K_DATABITS_MAX, &l_v))) )
+		*a_databits = (int) l_v;
+
+	if ( (l_ok[2] = (l_f[2][0] && !l_f[2][1] && strchr("NEO", toupper((unsigned char) l_f[2][0])))) )
+		*a_parity = (char) toupper((unsigned char) l_f[2][0]);
+
+	if ( (l_ok[3] = (1 & s_chars_num(l_f[3], N2S$K_STOPBITS_MIN, N2S$K_STOPBITS_MAX, &l_v))) )
+		*a_stopbits = (int) l_v;
+
+	a_why[0] = '\0';
+
+	for ( int i = 0; i < 4; i++ )
+		if ( !l_ok[i] && (l_wlen < a_whysz) )
+			l_wlen += (size_t) snprintf(a_why + l_wlen, a_whysz - l_wlen, "%s%s", l_wlen ? ", " : "", s_part[i]);
+
+	if ( !a_why[0] )							/* Each part is good, the whole is not (s_chars_parse()) */
+		snprintf(a_why, a_whysz, "the form of it");
+
+	return	STS$K_SUCCESS;
+}
+
+
+/*
+ *   DESCRIPTION: Parse <bind> of a listener: "TCP:<IPv4 address>:<port>" (UDP is not implemented). The reason of a
+ *	refusal is short, as of s_chars_parse().
+ *
+ *   INPUTS:
+ *	a_bind:		The collapsed string
+ *	a_raw, a_rawlen: The value as it is written, for the column of a refusal; NULL - none
+ *	a_whysz:	The size of a_why
+ *
+ *   OUTPUTS:
+ *	a_sk:		The address and the port
+ *	a_why:		The reason of a refusal
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, STS$K_ERROR - see a_why
+ */
+static int	s_bind_parse (
+	const	char		*a_bind,
+	const	char		*a_raw,
+		uint32_t	a_rawlen,
+	struct	sockaddr_in	*a_sk,
+		char		*a_why,
+		size_t		a_whysz
+			)
+{
+uint8_t	l_addr[4];
+uint32_t l_port;
+size_t	l_len = strlen(a_bind), l_pos = 0;
+int	l_sts;
+
+	/* No field to store: the routine with a count of 0 parameters ($SCAN_FAO wants one at least) */
+	if ( 1 & __util$scan_faoc(N2S$K_SCAN_UDP, a_bind, l_len, NULL, 0) )	/* listen()/accept() on SOCK_DGRAM does not work */
+		return	snprintf(a_why, a_whysz, "UDP is not implemented, use TCP"), STS$K_ERROR;
+
+	/* The address: a.b.c.d, 0..255, no leading zero in an octet (as inet_pton()) */
+	if ( !(1 & (l_sts = $SCAN_FAO(N2S$K_SCAN_BIND, a_bind, l_len, &l_pos, $U8(l_addr), $U32(&l_port)))) )
+		return	snprintf(a_why, a_whysz, "column %u of the value: %s; expected \"TCP:<address>:<port>\"", s_rawcol(a_raw, a_rawlen, l_pos),
+				s_scan_why(l_sts)), STS$K_ERROR;
+
+	if ( (l_port < N2S$K_PORT_MIN) || (l_port > N2S$K_PORT_MAX) )
+		return	snprintf(a_why, a_whysz, "port %u is out of range %d..%d", l_port, N2S$K_PORT_MIN, N2S$K_PORT_MAX), STS$K_ERROR;
+
+	memset(a_sk, 0, sizeof(*a_sk));
+	a_sk->sin_family = AF_INET;
+	a_sk->sin_port = htons ((uint16_t) l_port);
+	memcpy(&a_sk->sin_addr, l_addr, sizeof(l_addr));			/* The octets are in the network order */
+
+	return	STS$K_SUCCESS;
+}
+
+
+/*
+ *   DESCRIPTION: Take a keyword setting by the keywords of its schema entry (validated: one of them).
+ *
+ *   INPUTS:
+ *	a_base:		The group of the setting
+ *	a_path:		The setting
+ *	a_kwd:		The keywords
+ *	a_default:	The value for an absent or a bad (CFG$M_FALLBACK) setting
+ *
+ *   OUTPUTS:
+ *	a_val:		The value of the keyword
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS
+ */
+static unsigned	s_cfg_kwd (
+		CFG$NODE	*a_base,
+	const	char		*a_path,
+	const	CFG$KEYWORD	*a_kwd,
+		int		a_default,
+		int		*a_val
+			)
+{
+const char *l_str;
+uint32_t l_len;
+
+	*a_val = a_default;
+
+	if ( !(1 & cfg$get_string(a_base, a_path, &l_str, &l_len)) )
+		return	STS$K_SUCCESS;
+
+	for ( ; a_kwd->name; a_kwd++ )
+		{
+		if ( (strlen(a_kwd->name) == l_len) && !strncasecmp(a_kwd->name, l_str, l_len) )
+			return	*a_val = (int) a_kwd->value, STS$K_SUCCESS;
+		}
+
+	return	STS$K_SUCCESS;
+}
+
+
+/*
+ *   DESCRIPTION: Find the element of <serials> whose <device> is the given name (case sensitive, as
+ *	s_settings_find_n_get_serial() does).
+ *
+ *   INPUTS:
+ *	a_root:		The root group of the settings
+ *	a_name, a_len:	The device name
+ *
+ *   OUTPUTS:
+ *	a_serial:	The element
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, CFG$_NOTFOUND
+ */
+static unsigned	s_cfg_find_serial (
+		CFG$NODE	*a_root,
+	const	char		*a_name,
+		uint32_t	a_len,
+		CFG$NODE	**a_serial
+			)
+{
+CFG$NODE *l_list, *l_elem;
+const char *l_str;
+uint32_t l_len;
+unsigned l_sts;
+
+	if ( !(1 & (l_sts = cfg$lookup(a_root, "serials", &l_list))) )
+		return	l_sts;
+
+	for ( l_sts = cfg$first(l_list, &l_elem); 1 & l_sts; l_sts = cfg$next(l_elem, &l_elem) )
+		{
+		if ( (1 & cfg$get_string(l_elem, "device", &l_str, &l_len)) && (l_len == a_len) && !memcmp(l_str, a_name, a_len) )
+			return	*a_serial = l_elem, STS$K_SUCCESS;
+		}
+
+	return	CFG$_NOTFOUND;
+}
+
+
+/* A check routine: <chars> of a serial */
+static unsigned	s_cfg_chk_chars (
+		CFG$NODE	*a_node,
+		void		*a_arg,
+		char		*a_msg,
+		uint32_t	a_msgsz,
+		uint32_t	*a_msglen
+			)
+{
+char	l_chars[64], l_parity;
+const char *l_raw = NULL;
+uint32_t l_rawlen = 0;
+int	l_speed, l_databits, l_stopbits;
+
+	if ( !(1 & s_cfg_collapsed (a_node, NULL, l_chars, sizeof(l_chars))) )
+		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "the value is too long");
+
+	cfg$get_string(a_node, NULL, &l_raw, &l_rawlen);			/* For the column: as the user wrote it */
+
+	if ( !(1 & s_chars_parse (l_chars, l_raw, l_rawlen, &l_speed, &l_databits, &l_parity, &l_stopbits, a_msg, a_msgsz)) )
+		return	*a_msglen = (uint32_t) strnlen(a_msg, a_msgsz), STS$K_ERROR;
+
+	return	STS$K_SUCCESS;
+}
+
+
+/* A check routine: <bind> of a listener */
+static unsigned	s_cfg_chk_bind (
+		CFG$NODE	*a_node,
+		void		*a_arg,
+		char		*a_msg,
+		uint32_t	a_msgsz,
+		uint32_t	*a_msglen
+			)
+{
+char	l_bind[128];
+const char *l_raw = NULL;
+uint32_t l_rawlen = 0;
+struct	sockaddr_in l_sk;
+
+	if ( !(1 & s_cfg_collapsed (a_node, NULL, l_bind, sizeof(l_bind))) )
+		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "the value is too long");
+
+	cfg$get_string(a_node, NULL, &l_raw, &l_rawlen);			/* For the column: as the user wrote it */
+
+	if ( !(1 & s_bind_parse (l_bind, l_raw, l_rawlen, &l_sk, a_msg, a_msgsz)) )
+		return	*a_msglen = (uint32_t) strnlen(a_msg, a_msgsz), STS$K_ERROR;
+
+	return	STS$K_SUCCESS;
+}
+
+
+/* A check routine: a listener as a whole (a_arg - the root group): <target> names a <device> of <serials> */
+static unsigned	s_cfg_chk_listener (
+		CFG$NODE	*a_node,
+		void		*a_arg,
+		char		*a_msg,
+		uint32_t	a_msgsz,
+		uint32_t	*a_msglen
+			)
+{
+CFG$NODE *l_serial;
+const char *l_target;
+uint32_t l_len;
+
+	if ( !(1 & cfg$get_string(a_node, "target", &l_target, &l_len)) )	/* Told by the schema already */
+		return	STS$K_SUCCESS;
+
+	if ( !(1 & s_cfg_find_serial (a_arg, l_target, l_len, &l_serial)) )
+		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "<target> \"%.*s\" is not a <device> of <serials>", (int) l_len, l_target);
+
+	return	STS$K_SUCCESS;
+}
+
+
+/*
+ * A check routine: <listeners> as a whole - the serial line of a listener belongs to it alone: two octet
+ * streams on one line would corrupt each other, and the takeover works inside of one listener only.
+ */
+static unsigned	s_cfg_chk_listeners (
+		CFG$NODE	*a_node,
+		void		*a_arg,
+		char		*a_msg,
+		uint32_t	a_msgsz,
+		uint32_t	*a_msglen
+			)
+{
+CFG$NODE *l_a, *l_b;
+const char *l_ta, *l_tb, *l_bind;
+uint32_t l_la, l_lb, l_lbind;
+unsigned l_sa, l_sb;
+
+	for ( l_sa = cfg$first(a_node, &l_a); 1 & l_sa; l_sa = cfg$next(l_a, &l_a) )
+		{
+		if ( !(1 & cfg$get_string(l_a, "target", &l_ta, &l_la)) )	/* Told by the schema already	*/
+			continue;
+
+		for ( l_sb = cfg$next(l_a, &l_b); 1 & l_sb; l_sb = cfg$next(l_b, &l_b) )
+			{
+			if ( !(1 & cfg$get_string(l_b, "target", &l_tb, &l_lb)) || (l_la != l_lb) || memcmp(l_ta, l_tb, l_la) )
+				continue;
+
+			if ( !(1 & cfg$get_string(l_b, "bind", &l_bind, &l_lbind)) )
+				l_bind = "?", l_lbind = 1;
+
+			return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "target \"%.*s\" is used by the listener <%.*s> too, a listener "
+				"needs the serial line for itself", (int) l_la, l_ta, (int) l_lbind, l_bind);
+			}
+		}
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+
+/*
+ *  DESCRIPTION: Take the <serials> section of a validated settings tree (see s_cfg_settings[]):
+ *	<device>, <chars>; <desc>, <rs485>, <flow> (NONE - the default), <iotmo> (msec, default
+ *	N2S$K_NET_TMO_MSEC). Init the device lock and the lock and the condition of SEND BREAK, the
+ *	air time of a character; fill the global table of serial devices.
  *
  *  INPUTS:
- *	a_cfg:		A context of LIBCONFIG for settings file
- *
- *  OUTPUTS:
- *	NONE
+ *	a_root:		The root group of the validated tree
  *
  *  IMPLICITE OUTPUTS:
  *	g_serials, g_serials_nr
  *
  *  RETURNS:
- *	condition code
- *
+ *	STS$K_SUCCESS, N2S$__DEVSYSERR (pthread_mutex_init(), pthread_cond_init())
  */
-static int	s_settings_process_serials (config_t	*a_cfg)
+static int	s_settings_process_serials (CFG$NODE *a_root)
 {
-config_setting_t *l_setting, *l_args;
+pthread_condattr_t l_cattr;
+CFG$NODE *l_list, *l_elem;
 const char *l_str;
-int	l_count, l_int = -1, l_speed, l_databits, l_stopbits;
-char	l_parity = 0;
+uint32_t l_len;
+int32_t	l_int;
+int	l_speed, l_databits, l_stopbits, l_rc;
+unsigned l_sts, l_csts;
+char	l_parity = 0, l_chars[64], l_why[160];
 N2S$_SERIAL	*l_serial;
-char	l_chars[64];
 
-	if ( !(l_setting = config_lookup(a_cfg, "serials")) )
-		return	$LOG(STS$K_ERROR, "No <serials> section --- %s", config_error_text(a_cfg));
+	cfg$lookup(a_root, "serials", &l_list);
 
-	l_serial = g_serials;
-
-	l_count = config_setting_length(l_setting);
-
-	if ( l_count > N2S$K_MAX_SERIALS )				/* Never run out of the g_serials[] capacity	*/
+	for ( int i = 0; (1 & (l_sts = (i ? cfg$next(l_elem, &l_elem) : cfg$first(l_list, &l_elem)))); i++ )
 		{
-		$LOG(STS$K_WARN, "Only %d of %d <serials> records will be processed", N2S$K_MAX_SERIALS, l_count);
-		l_count = N2S$K_MAX_SERIALS;
-		}
-
-
-	for (int i = 0; i < l_count; i++)
-		{
+		l_serial = &g_serials[g_serials_nr];				/* N2S$K_MAX_SERIALS at most: the schema	*/
 		memset(l_serial, 0, sizeof(N2S$_SERIAL) );
 
-		if ( !(l_args = config_setting_get_elem(l_setting, i)) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d] --- illformed or missing", i);
-			continue;
-			}
+		cfg$get_string(l_elem, "device", &l_str, &l_len);		/* 1..N2S$K_TTY_DEVNAME: the schema		*/
+		memcpy(l_serial->devname, l_str, l_len);			/* The tail is zeroed by the memset above	*/
 
-		if ( !config_setting_lookup_string(l_args, "device", &l_str) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d] --- no <device> option", i);
-			continue;
-			}
+		if ( 1 & cfg$get_string(l_elem, "desc", &l_str, &l_len) )
+			memcpy(l_serial->desc, l_str, $MIN(l_len, N2S$K_TTY_DESC));
 
-		strncpy(l_serial->devname, l_str, N2S$K_TTY_DEVNAME);	/* The tail is zeroed by the memset above	*/
-
-		if ( config_setting_lookup_string(l_args, "desc", &l_str) )
-			strncpy(l_serial->desc, l_str, N2S$K_TTY_DESC);
-
-		/*
-		 * config_setting_lookup_int() reports a PRESENCE of the key, so the value must be
-		 * checked separately - otherwise "rs485 = 0;" would enable the RS485 support.
-		 */
-		if ( config_setting_lookup_int(l_args, "rs485", &l_int) && l_int )
+		if ( (1 & cfg$get_int(l_elem, "rs485", &l_int)) && l_int )
 			{
 #ifdef HAVE_TIOCRS485
 			l_serial->flags |=  N2S$M_SERIAL_RS485;
 #else
-			$LOG(STS$K_WARN, "[serial #%02d:<%s>] --- RS485 option is not supported", i, l_serial->devname);
+			$PUTMSG_FAO(N2S$__SERNORS485, i, l_serial->devname);
 #endif
 			}
 
-		if ( !config_setting_lookup_string(l_args, "chars", &l_str) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- no <chars> option", i, l_serial->devname);
-			continue;
-			}
-
 		/*
-		 * The string is collapsed in a local copy: libconfig owns the original one and we
-		 * must not modify it in place.
+		 * Validated by s_cfg_chk_chars(); a bad one (CFG$_FALLBACK: the string is given all the same, of
+		 * another type it is "") keeps what is good of it, the rest is the default; one too long for
+		 * l_chars is all the defaults. A good one that s_chars_parse() refused all the same (it cannot be: the
+		 * check routine is the same) is taken as a bad one - the outputs are never left unset.
 		 */
-		if ( sizeof(l_chars) <= (size_t) snprintf(l_chars, sizeof(l_chars), "%s", l_str) )
+		if ( !(1 & (l_csts = s_cfg_collapsed (l_elem, "chars", l_chars, sizeof(l_chars))))
+			|| !(1 & s_chars_parse (l_chars, NULL, 0, &l_speed, &l_databits, &l_parity, &l_stopbits, l_why, sizeof(l_why))) )
 			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- <chars> value is too long", i, l_serial->devname);
-			continue;
-			}
+			if ( !(1 & l_csts) && (l_csts != CFG$_FALLBACK) )	/* Of another type, too long: nothing of it */
+				l_chars[0] = '\0';
 
-		__util$collapse(l_chars, strlen(l_chars));		/* "115200, 8, N, 1" -> "115200,8,N,1"		*/
-
-		if ( 4 != sscanf(l_chars, "%d,%d,%c,%d", &l_speed, &l_databits, &l_parity, &l_stopbits) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- <chars> value <%s> is illformed", i,
-				l_serial->devname, l_chars);
-			continue;
-			}
-
-		/*
-		 * Validate the line parameters: an out of range value is rejected with the allowed
-		 * range in the message, so the operator does not have to guess.
-		 */
-		if ( !$ISINRANGE(l_speed, N2S$K_BAUD_MIN, N2S$K_BAUD_MAX) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- speed %d baud is out of range [%d..%d]", i,
-				l_serial->devname, l_speed, N2S$K_BAUD_MIN, N2S$K_BAUD_MAX);
-			continue;
-			}
-
-		if ( !$ISINRANGE(l_databits, N2S$K_DATABITS_MIN, N2S$K_DATABITS_MAX) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- %d data bits is out of range [%d..%d]", i,
-				l_serial->devname, l_databits, N2S$K_DATABITS_MIN, N2S$K_DATABITS_MAX);
-			continue;
-			}
-
-		if ( !$ISINRANGE(l_stopbits, N2S$K_STOPBITS_MIN, N2S$K_STOPBITS_MAX) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- %d stop bits is out of range [%d..%d]", i,
-				l_serial->devname, l_stopbits, N2S$K_STOPBITS_MIN, N2S$K_STOPBITS_MAX);
-			continue;
-			}
-
-		switch (l_parity = toupper (l_parity))
-			{
-			case	'N':
-			case	'E':
-			case	'O':
-				break;
-
-			default:
-				$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- parity '%c' is unknown, allowed: [N, E, O]", i,
-					l_serial->devname, l_parity);
-				continue;
+			s_chars_lenient (l_chars, &l_speed, &l_databits, &l_parity, &l_stopbits, l_why, sizeof(l_why));
+			$PUTMSG_FAO(N2S$__CHARSDEF, i, l_serial->devname, l_chars, l_why, l_speed, l_databits, 1, &l_parity, l_stopbits);
 			}
 
 		/*
 		 * Form context for serial device
 		 */
 		l_serial->fd = -1;
-		l_serial->owner_sd = -1;
 		l_serial->baud = l_speed;
 		l_serial->parity = l_parity;
 		l_serial->stopbits = l_stopbits;
 		l_serial->databits = l_databits;
-		l_serial->flow = N2S$K_FLOW_NONE;			/* A default which can be overriden below	*/
-		l_serial->iotmo = N2S$K_NET_TMO_MSEC;
 
-		if ( config_setting_lookup_string(l_args, "flow", &l_str) )
-			{
-			if ( !(1 & s_settings_str2flow (l_str, &l_serial->flow)) )
-				{
-				$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- flow control <%s> is unknown, "
-					"allowed: [NONE, XON/XOFF, RTS/CTS]", i, l_serial->devname, l_str);
-				continue;
-				}
-			}
+		s_cfg_kwd (l_elem, "flow", s_cfg_flow_kwd, N2S$K_FLOW_NONE, &l_serial->flow);
 
-		if ( config_setting_lookup_int(l_args, "iotmo", &l_int) )
-			{
-			if ( !$ISINRANGE(l_int, N2S$K_IOTMO_MIN, N2S$K_IOTMO_MAX) )
-				{
-				$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- iotmo %d msec is out of range [%d..%d]", i,
-					l_serial->devname, l_int, N2S$K_IOTMO_MIN, N2S$K_IOTMO_MAX);
-				continue;
-				}
+		l_serial->iotmo = (1 & cfg$get_int(l_elem, "iotmo", &l_int)) ? l_int : N2S$K_NET_TMO_MSEC;
 
-			l_serial->iotmo = l_int;
-			}
+		/* The air time of a character: start + data + parity + stop bits (RAWSTALL) */
+		l_serial->onebyte_usec = (1000000 * (1 + l_serial->databits + ((l_serial->parity == 'N') ? 0 : 1) + l_serial->stopbits))
+			/ l_serial->baud;
 
-		if ( (l_int = pthread_mutex_init(&l_serial->lock, NULL)) )
-			{
-			$LOG(STS$K_ERROR, "[serial #%02d:<%s>] --- pthread_mutex_init()->%d, errno: %d", i,
-				l_serial->devname, l_int, errno);
-			continue;
-			}
+		if ( (l_rc = pthread_mutex_init(&l_serial->lock, NULL)) )
+			return	$PUTMSG_FAO(N2S$__DEVSYSERR, l_serial->devname, "pthread_mutex_init()", l_rc, l_rc);
 
-		$LOG(STS$K_INFO, "Added device #%02d [<%s>, Chars: <%d, %d, %c, %d>, Flow: <%s>, I/O Tmo: %d msec] --- added", i,
-			l_serial->devname, l_serial->baud, l_serial->databits, l_serial->parity, l_serial->stopbits,
-			(l_serial->flow == N2S$K_FLOW_NONE) ? "NONE" : ((l_serial->flow == N2S$K_FLOW_XONXOFF) ? "XON/XOFF" : "RTS/CTS"),
-			l_serial->iotmo);
+		if ( (l_rc = pthread_mutex_init(&l_serial->brklock, NULL)) )
+			return	$PUTMSG_FAO(N2S$__DEVSYSERR, l_serial->devname, "pthread_mutex_init(brklock)", l_rc, l_rc);
 
+		/* SEND BREAK waits on it by CLOCK_MONOTONIC: a step of the wall clock does not cut or stretch the wait */
+		if ( (l_rc = pthread_condattr_init(&l_cattr)) )
+			return	$PUTMSG_FAO(N2S$__DEVSYSERR, l_serial->devname, "pthread_condattr_init()", l_rc, l_rc);
 
-		l_serial++;
+		if ( (l_rc = pthread_condattr_setclock(&l_cattr, CLOCK_MONOTONIC))
+			|| (l_rc = pthread_cond_init(&l_serial->brkcond, &l_cattr)) )
+			return	pthread_condattr_destroy(&l_cattr),
+				$PUTMSG_FAO(N2S$__DEVSYSERR, l_serial->devname, "pthread_cond_init(brkcond)", l_rc, l_rc);
+
+		pthread_condattr_destroy(&l_cattr);
+
+		$PUTMSG_FAO(N2S$__DEVADDED, i, l_serial->devname, l_serial->baud, l_serial->databits, 1, &l_parity,
+			l_serial->stopbits, s_flow_name[l_serial->flow], l_serial->iotmo);
+
 		g_serials_nr++;
 		}
 
-	return	g_serials_nr ? STS$K_SUCCESS : $LOG(STS$K_ERROR, "No serials has been defined!");
+	return	STS$K_SUCCESS;
 }
 
 
 
 
 /*
- *  DESCRIPTION: Process settings for network listeners with validation, fill global table of
- *	listeners by new records. An illformed record is rejected with a diagnostic, the
- *	processing is continued from the next one.
+ *  DESCRIPTION: Take the <listeners> section of a validated settings tree (see s_cfg_settings[]):
+ *	<bind>, <target>; <mode> (RAW - the default, TELNET), <takeover> (default N2S$K_TAKEOVER_DEF),
+ *	<idletmo> (seconds, default N2S$K_IDLETMO_DEF), <connlm> (1), <iotmo> (msec, default
+ *	N2S$K_NET_TMO_MSEC, kept). Init the lock of the current session, fill the global table of listeners.
  *
  *  INPUTS:
- *	a_cfg:		A context of LIBCONFIG for settings file
+ *	a_root:		The root group of the validated tree
  *
- *  OUTPUTS:
- *	NONE
+ *  IMPLICITE INPUTS:
+ *	g_serials, g_serials_nr (see s_settings_find_n_get_serial())
  *
  *  IMPLICITE OUTPUTS:
  *	g_listeners, g_listeners_nr
  *
  *  RETURNS:
- *	condition code
- *
+ *	STS$K_SUCCESS, N2S$__TGTNDEF, N2S$__SYSERR (pthread_mutex_init())
  */
-static int	s_settings_process_listeners (config_t	*a_cfg)
+static int	s_settings_process_listeners (CFG$NODE *a_root)
 {
-config_setting_t *l_setting, *l_args;
+CFG$NODE *l_list, *l_elem;
 const char *l_str;
-int	l_count, l_int = -1, l_port_nr;
+uint32_t l_len;
+int32_t	l_int;
+int	l_rc;
+unsigned l_sts;
+char	l_bind[128], l_why[256];
 N2S$_LISTENER	*l_listener;
-char	l_bind[128], l_proto[16], l_laddr[32], l_port[8];
 
-	if ( !(l_setting = config_lookup(a_cfg, "listeners")) )
-		return	$LOG(STS$K_ERROR, "No <listeners> section --- %s", config_error_text(a_cfg));
+	cfg$lookup(a_root, "listeners", &l_list);
 
-	l_listener = g_listeners;
-
-	l_count = config_setting_length(l_setting);
-
-	if ( l_count > N2S$K_MAX_LISTENERS )				/* Never run out of the g_listeners[] capacity	*/
+	for ( int i = 0; (1 & (l_sts = (i ? cfg$next(l_elem, &l_elem) : cfg$first(l_list, &l_elem)))); i++ )
 		{
-		$LOG(STS$K_WARN, "Only %d of %d <listeners> records will be processed", N2S$K_MAX_LISTENERS, l_count);
-		l_count = N2S$K_MAX_LISTENERS;
-		}
+		l_listener = &g_listeners[g_listeners_nr];			/* N2S$K_MAX_LISTENERS at most: the schema	*/
+		memset(l_listener, 0, sizeof(N2S$_LISTENER));
 
+		s_cfg_collapsed (l_elem, "bind", l_bind, sizeof(l_bind));	/* Validated by s_cfg_chk_bind() */
+		s_bind_parse (l_bind, NULL, 0, &l_listener->sk, l_why, sizeof(l_why));
+		l_listener->proto = IPPROTO_TCP;
 
-	for (int i = 0; i < l_count; i++)
-		{
-		memset(l_listener, 0, sizeof(N2S$_LISTENER));		/* Never reuse a leftover of a rejected record	*/
+		l_listener->fd = -1;
+		l_listener->iotmo = (1 & cfg$get_int(l_elem, "iotmo", &l_int)) ? l_int : N2S$K_NET_TMO_MSEC;
+		l_listener->connlm = (1 & cfg$get_int(l_elem, "connlm", &l_int)) ? l_int : N2S$K_CONNLM_DEF;
+		l_listener->idletmo = (1 & cfg$get_int(l_elem, "idletmo", &l_int)) ? l_int : N2S$K_IDLETMO_DEF;
+		l_listener->takeover = (1 & cfg$get_int(l_elem, "takeover", &l_int)) ? l_int : N2S$K_TAKEOVER_DEF;
 
-		if ( !(l_args = config_setting_get_elem(l_setting, i)) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- illformed or missing", i);
-			continue;
-			}
+		s_cfg_kwd (l_elem, "mode", s_cfg_mode_kwd, N2S$K_MODE_RAW, &l_listener->mode);
 
-		if ( !config_setting_lookup_string(l_args, "bind", &l_str) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- no <bind> option", i);
-			continue;
-			}
+		cfg$get_string(l_elem, "target", &l_str, &l_len);		/* 1..N2S$K_TTY_DEVNAME: the schema		*/
+		memcpy(l_listener->target, l_str, l_len);			/* The tail is zeroed by the memset above	*/
 
-		/*
-		 * The string is collapsed in a local copy: libconfig owns the original one and we
-		 * must not modify it in place.
-		 */
-		if ( sizeof(l_bind) <= (size_t) snprintf(l_bind, sizeof(l_bind), "%s", l_str) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- <bind> value is too long", i);
-			continue;
-			}
+		if ( !(1 & (l_rc = s_settings_find_n_get_serial (l_listener->target, &l_listener->serial))) )
+			return	l_rc;						/* Validated by s_cfg_chk_listener() */
 
-		__util$collapse(l_bind, strlen(l_bind));		/* "TCP: 0.0.0.0: 502" -> "TCP:0.0.0.0:502"	*/
+		if ( (l_rc = pthread_mutex_init(&l_listener->rawlock, NULL)) )
+			return	$PUTMSG_FAO(N2S$__SYSERR, "pthread_mutex_init(rawlock)", l_rc, l_rc);
 
-		if ( 3 != sscanf(l_bind, "%15[TCPUDPtcpudp]:%31[0-9.]:%7[0-9]", l_proto, l_laddr, l_port) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- <bind> value <%s> is illformed", i, l_bind);
-			continue;
-			}
+		$PUTMSG_FAO(N2S$__LSNADDED, i, l_listener->serial->devname, &l_listener->sk.sin_addr, ntohs(l_listener->sk.sin_port),
+			l_listener->idletmo, (l_listener->mode == N2S$K_MODE_TELNET) ? (l_listener->takeover ? "TELNET (takeover)" : "TELNET")
+			: (l_listener->takeover ? "RAW (takeover)" : "RAW"));
 
-		switch ( toupper (*l_proto) )
-			{
-			case	'T':
-				l_listener->proto = IPPROTO_TCP;
-				break;
-
-			case	'U':					/* listen()/accept() on SOCK_DGRAM does not work */
-				$LOG(STS$K_ERROR, "[listener #%02d] --- UDP transport is not implemented yet", i);
-				continue;
-
-			default:
-				$LOG(STS$K_ERROR, "[listener #%02d] --- <bind> value <%s> is illformed", i, l_bind);
-				continue;
-			}
-
-		if ( !$ISINRANGE((l_port_nr = atoi(l_port)), N2S$K_PORT_MIN, N2S$K_PORT_MAX) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- port number %d is out of range [%d..%d]", i,
-				l_port_nr, N2S$K_PORT_MIN, N2S$K_PORT_MAX);
-			continue;
-			}
-
-		l_listener->sk.sin_family = AF_INET;
-		l_listener->sk.sin_port = htons ((uint16_t) l_port_nr);
-
-		if ( 1 != (l_int = inet_pton(AF_INET, l_laddr, &l_listener->sk.sin_addr)) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- inet_pton(<%s>)->%d, errno: %d", i, l_laddr, l_int, errno);
-			continue;
-			}
-
-		l_listener->iotmo = N2S$K_NET_TMO_MSEC;			/* The defaults which can be overriden below	*/
-		l_listener->connlm = N2S$K_CONNLM_MIN;
-
-		if ( config_setting_lookup_int(l_args, "iotmo", &l_int) )
-			{
-			if ( !$ISINRANGE(l_int, N2S$K_IOTMO_MIN, N2S$K_IOTMO_MAX) )
-				{
-				$LOG(STS$K_ERROR, "[listener #%02d] --- iotmo %d msec is out of range [%d..%d]", i,
-					l_int, N2S$K_IOTMO_MIN, N2S$K_IOTMO_MAX);
-				continue;
-				}
-
-			l_listener->iotmo = l_int;
-			}
-
-		if ( config_setting_lookup_int(l_args, "connlm", &l_int) )
-			{
-			if ( !$ISINRANGE(l_int, N2S$K_CONNLM_MIN, N2S$K_CONNLM_MAX) )
-				{
-				$LOG(STS$K_ERROR, "[listener #%02d] --- connlm %d is out of range [%d..%d]", i,
-					l_int, N2S$K_CONNLM_MIN, N2S$K_CONNLM_MAX);
-				continue;
-				}
-
-			l_listener->connlm = l_int;
-			}
-
-		if ( !config_setting_lookup_string(l_args, "target", &l_str) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- no <target> device", i);
-			continue;
-			}
-
-		if ( !(1 & s_settings_find_n_get_serial (l_str, &l_listener->serial)) )
-			{
-			$LOG(STS$K_ERROR, "[listener #%02d] --- target <%s> has not been define in <serial> section", i, l_str);
-			continue;
-			}
-
-		strncpy(l_listener->target, l_str, N2S$K_TTY_DEVNAME);	/* The tail is zeroed by the memset above	*/
-
-
-		$LOG(STS$K_INFO, "Added listener #%02d [Target: <%s>, Net: <%s:" IPv4_BYTES_FMT ":%d>, I/O Tmo: %d msec, Backlog: %d] --- added", i,
-			l_listener->serial->devname,
-			"TCP", IPv4_BYTES(l_listener->sk.sin_addr.s_addr), ntohs(l_listener->sk.sin_port),
-			l_listener->iotmo, l_listener->connlm);
-
-
-		l_listener++;
 		g_listeners_nr++;
 		}
 
-
-	return	g_listeners_nr ? STS$K_SUCCESS : $LOG(STS$K_ERROR, "No listeners has been defined!");
+	return	STS$K_SUCCESS;
 }
 
 
 
 
 /*
- *   DESCRIPTION: Load the settings file by the LIBCONFIG API and process its sections: the
- *	<serials> table first (the listeners refer to the serial devices), then the <listeners>
- *	table. A failure of any stage aborts the whole processing.
+ *   DESCRIPTION: Load the settings file by yaLIBCFG (names regardless of case), validate the whole
+ *	tree by s_cfg_settings[] - every problem is put out with its file, line and column (CFG-E-...),
+ *	a single one refuses the file (CFGREJECT), a bad value with a default is a warning (CFG-W-...,
+ *	CFGDEFAULTS) - and take its sections: <serials> first (the listeners refer to the serial
+ *	devices), then <listeners>. The tree is freed at the end: the values are copied into g_serials[]
+ *	and g_listeners[].
  *
  *   INPUTS:
- *	a_settings_conf: A file specification of the settings file
- *
- *   OUTPUTS:
- *	NONE
+ *	a_settings:	A file specification of the settings file
  *
  *   IMPLICITE OUTPUTS:
- *	g_cfg, g_serials, g_serials_nr, g_listeners, g_listeners_nr
+ *	g_serials, g_serials_nr, g_listeners, g_listeners_nr
  *
  *   RETURNS:
  *	condition code
  */
 static int	s_settings_load_n_parse (
-		const char	*a_settings_conf
+		const ASC	*a_settings
 		)
 {
-int	l_rc;
+CFG$TREE *l_tree = NULL;
+CFG$NODE *l_root;
+uint32_t l_nerr = 0, l_nwarn = 0;
+unsigned l_rc;
 
-	config_init(&g_cfg);
-#ifdef	CONFIG_OPTION_IGNORECASE
-	config_set_options (&g_cfg, CONFIG_OPTION_IGNORECASE);
-#endif
-	if ( !$ASCLEN(&g_settings) )
-		return	$LOG(STS$K_ERROR, "Settings file must be provided with the /SETTINGS=<fspec> option");
+	if ( !$ASCLEN(a_settings) )
+		return	$PUTMSG_FAO(N2S$__NOSETTINGS);
 
-	/* Read the file. If there is an error, report it and exit. */
-	if( !config_read_file(&g_cfg, a_settings_conf))
+	cfg$inimsg();								/* The texts of CFG-x-... ; a repeated call is harmless */
+
+	if ( !(1 & (l_rc = cfg$parse_file($ASCPTR(a_settings), CFG$M_NOCASE, &l_tree))) )
 		{
-		$LOG(STS$K_ERROR, "%s:%d - %s, errno: %d", config_error_file(&g_cfg), config_error_line(&g_cfg),
-			config_error_text(&g_cfg), errno);
-		config_destroy(&g_cfg);
-		return	STS$K_ERROR;
+		cfg$puterrs(l_tree);
+
+		if ( !(1 & cfg$errcount(l_tree, &l_nerr, NULL)) || !l_nerr )		/* No tree: no memory */
+			l_nerr = 1;
+
+		cfg$free(l_tree);
+
+		return	$PUTMSG_FAO(N2S$__CFGREJECT, a_settings, l_nerr);
 		}
 
-	if ( !(1 & (l_rc = s_settings_process_serials (&g_cfg))) )
-		return	l_rc;
+	cfg$root(l_tree, &l_root);							/* The check routines look up the serials from it */
 
-	return	s_settings_process_listeners (&g_cfg);
+	if ( !(1 & (l_rc = cfg$validate(l_tree, s_cfg_settings, l_root, &l_nerr))) )
+		{
+		cfg$puterrs(l_tree);
+
+		if ( !l_nerr )							/* Not the file: the schema, no memory ... */
+			$PUTMSG_FAO(N2S$__SYSERR, "cfg$validate()", (int) l_rc, 0);
+		else	cfg$diagcount(l_tree, &l_nerr, NULL);			/* The errors: the warnings refuse nothing */
+
+		cfg$free(l_tree);
+
+		return	$PUTMSG_FAO(N2S$__CFGREJECT, a_settings, l_nerr ? l_nerr : 1);
+		}
+
+	cfg$puterrs(l_tree);							/* The warnings: the defaults taken */
+
+	if ( (1 & cfg$diagcount(l_tree, NULL, &l_nwarn)) && l_nwarn )
+		$PUTMSG_FAO(N2S$__CFGDEFAULTS, a_settings, l_nwarn);
+
+	if ( 1 & (l_rc = s_settings_process_serials (l_root)) )
+		l_rc = s_settings_process_listeners (l_root);
+
+	cfg$free(l_tree);
+
+	return	l_rc;
 }
 
 
 
 /*
- *   DESCRIPTION: Validate the has been accepted run-time parameters as a whole.
+ *   DESCRIPTION: Load and validate the settings file which is given by /SETTINGS (see
+ *	s_settings_load_n_parse()).
  *
  *   INPUTS:
  *	NONE
@@ -663,11 +1194,11 @@ int	l_rc;
  *	g_settings
  *
  *   RETURNS:
- *	condition code
+ *	the condition code of s_settings_load_n_parse()
  */
 static int	s_config_validation	(void)
 {
-	return	s_settings_load_n_parse ($ASCPTR(&g_settings));
+	return	s_settings_load_n_parse (&g_settings);
 }
 
 
@@ -735,9 +1266,10 @@ static	void	s_sig_handler (int a_signo)
 
 
 /*
- *   DESCRIPTION: Establish the handler of the asynchronous signals for the termination and the
- *	trace toggling, ignore SIGPIPE (a write to a has been closed socket must be seen as an
- *	EPIPE error, not as a process termination).
+ *   DESCRIPTION: Establish the handler of the asynchronous signals (SIGTERM, SIGINT, SIGQUIT - the
+ *	termination, SIGUSR1 - the trace toggling), ignore SIGPIPE (a write to a has been closed socket
+ *	must be seen as an EPIPE error, not as a process termination). sigaction(): the handled signals
+ *	are blocked while one of them is served, SA_RESTART - as signal() of glibc did.
  *
  *   INPUTS:
  *	NONE
@@ -751,17 +1283,24 @@ static	void	s_sig_handler (int a_signo)
 static void	s_init_sig_handler(void)
 {
 const int siglist [] = {SIGTERM, SIGINT, SIGUSR1, SIGQUIT, 0 };
+struct sigaction l_sa = {0};
 
-	/*
-	 * Establishing a signals handler
-	 */
-	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+	l_sa.sa_handler = SIG_IGN;
+	sigemptyset(&l_sa.sa_mask);
+
+	if ( sigaction(SIGPIPE, &l_sa, NULL) )
+		$PUTMSG_FAO(N2S$__SIGERR, SIGPIPE, errno);
+
+	l_sa.sa_handler = s_sig_handler;
+	l_sa.sa_flags = SA_RESTART;
+
+	for ( int i = 0; siglist[i]; i++)
+		sigaddset(&l_sa.sa_mask, siglist[i]);
 
 	for ( int i = 0; siglist[i]; i++)
 		{
-		if ( (signal(siglist[i], s_sig_handler)) == SIG_ERR )
-			$LOG(STS$K_ERROR, "Error establishing handler for signal %d/%#x, errno: %d",
-				siglist[i], siglist[i], errno);
+		if ( sigaction(siglist[i], &l_sa, NULL) )
+			$PUTMSG_FAO(N2S$__SIGERR, siglist[i], errno);
 
 		$IFTRACE(g_trace, "Set handler for signal %d/%#x (%s)", siglist[i], siglist[i], strsignal(siglist[i]));
 		}
@@ -770,26 +1309,115 @@ const int siglist [] = {SIGTERM, SIGINT, SIGUSR1, SIGQUIT, 0 };
 
 
 /*
+ *   DESCRIPTION: Keep a copy of the command line for the RESTART: the strings of argv[] may be
+ *	touched by the options parser. The copy is one block: the pointers, the NULL, then the
+ *	strings - it lives as long as the process does, nothing is to be freed.
+ *
+ *   INPUTS:
+ *	argc, argv:	The command line
+ *
+ *   IMPLICIT OUTPUTS:
+ *	s_argv
+ *
+ *   RETURNS:
+ *	NONE (no memory - no RESTART, s_argv stays NULL)
+ */
+static void	s_save_argv (
+		int	argc,
+		char	**argv
+		)
+{
+size_t	l_sz = ((size_t) argc + 1) * sizeof(char *), l_len;
+char	**l_argv, *l_str;
+
+	for (int i = 0; i < argc; i++)
+		l_sz += strlen(argv[i]) + 1;
+
+	if ( !(l_argv = malloc(l_sz)) )
+		return;
+
+	l_str = (char *) (l_argv + argc + 1);					/* The strings follow the pointers	*/
+
+	for (int i = 0; i < argc; i++)
+		{
+		l_len = strlen(argv[i]) + 1;
+		l_argv[i] = memcpy(l_str, argv[i], l_len);
+		l_str += l_len;
+		}
+
+	l_argv[argc] = NULL;
+	s_argv = l_argv;
+}
+
+
+
+/*
+ *   DESCRIPTION: RESTART GATEWAY, the second half (N2S-CTL has checked the settings and raised the
+ *	flags): wait the sessions to see <g_exit_flag> and end (N2S$K_CTL_DRAIN_SEC at most), close the
+ *	listeners and the lines, close every descriptor above stderr (a leftover listening socket would
+ *	fail the bind() of the new image), then execv() the same program with the same command line. The
+ *	PID stays the same: systemd and procd see nothing.
+ *
+ *   IMPLICIT INPUTS:
+ *	s_argv, g_logfspec
+ *
+ *   RETURNS:
+ *	only on a failure: EXECERR
+ */
+static int	s_restart (void)
+{
+int	l_rc, l_maxfd;
+
+	for (int i = 0; (i < N2S$K_CTL_DRAIN_SEC * 10) && n2s$net_sess_count(); i++)
+		usleep(100000);
+
+	n2s$net_stop_listeners ();
+
+	if ( !s_argv )
+		return	$PUTMSG_FAO(N2S$__EXECERR, "/proc/self/exe", -1, ENOMEM);
+
+	$PUTMSG_FAO(N2S$__RESTARTING, "/proc/self/exe", n2s$net_sess_count());
+
+	if ( 0 >= (l_maxfd = (int) sysconf(_SC_OPEN_MAX)) || (l_maxfd > 65536) )
+		l_maxfd = 65536;
+
+	for (int fd = STDERR_FILENO + 1; fd < l_maxfd; fd++)
+		close(fd);
+
+	l_rc = execv("/proc/self/exe", s_argv);
+
+	if ( $ASCLEN(&g_logfspec) )						/* The log file has been closed above	*/
+		__util$deflog($ASCPTR(&g_logfspec), NULL);
+
+	return	$PUTMSG_FAO(N2S$__EXECERR, "/proc/self/exe", l_rc, errno);
+}
+
+
+
+/*
  *   DESCRIPTION: Main entry point of the program: accept and parse the command line arguments,
- *	load and validate the run-time parameters, establish the signal handling, start the
- *	network subsystem and stay in the main loop until the exit flag is set, then stop the
- *	subsystems in the reverse order.
+ *	load and validate the run-time parameters (/CHECK: and exit), establish the signal handling,
+ *	start the network subsystem and the control channel and stay in the main loop until the exit
+ *	flag is set, then stop the subsystems in the reverse order - or restart the process (RESTART
+ *	GATEWAY of the control channel).
  *
  *   INPUTS:
  *	argc:		A count of the command line arguments
  *	argv:		An array of the command line arguments; see g_optstbl for the accepted
- *			options (/CONFIG, /TRACE, /LOGFILE, /LOGSIZE, /SETTINGS)
+ *			options (/CONFIG, /TRACE, /LOGFILE, /LOGSIZE, /SETTINGS, /CONTROL, /CHECK)
  *
  *   OUTPUTS:
  *	NONE
  *
  *   RETURNS:
- *	EXIT_SUCCESS - a normal termination by the exit flag, EXIT_FAILURE - otherwise
+ *	EXIT_SUCCESS - a normal termination by the exit flag, a good /CHECK; EXIT_FAILURE - otherwise
  */
 int	main(int argc, char **argv)
 {
 int l_rc = 0;
 
+	g_start_time = time(NULL);
+	s_save_argv(argc, argv);
 
 	__util$inimsg(&__n2s_msgs_desc__);
 
@@ -799,7 +1427,7 @@ int l_rc = 0;
 	 * Process command line arguments
 	 */
 	if ( !(1 & __util$getparams(argc, argv, g_optstbl)) )
-		return	$LOG(STS$K_ERROR, "Error processing configuration"), EXIT_FAILURE;
+		return	$PUTMSG_FAO(N2S$__CFGERR), EXIT_FAILURE;
 
 
 	if ( $ASCLEN(&g_logfspec) )
@@ -813,22 +1441,28 @@ int l_rc = 0;
 		__util$showparams(g_optstbl);
 
 	if ( !(1 & s_config_validation()) )
-		return	$LOG(STS$K_FATAL, "Abort execution, check configuration!!!"), EXIT_FAILURE;
+		return	$PUTMSG_FAO(N2S$__CFGABORT), EXIT_FAILURE;
 
-
+	if ( g_check )								/* /CHECK: the settings are good	*/
+		return	$PUTMSG_FAO(N2S$__CHECKOK, &g_settings, g_serials_nr, g_listeners_nr), EXIT_SUCCESS;
 
 	s_init_sig_handler ();
 
 	if ( (1 & (l_rc = n2s$net_start_listeners ())) )
 		{
-		while ( !g_exit_flag)
-			{
-			for (int delay = 3;  (delay = sleep(delay)); );
-			}
-		l_rc = n2s$net_stop_listeners ();
+		n2s$ctl_start (&g_ctlsock);					/* A failure is not fatal: no control only */
+
+		while ( !g_exit_flag )						/* sleep() cut by a signal: the flag is checked at once */
+			sleep(3);
+
+		n2s$ctl_stop ();
+
+		if ( g_restart_flag )
+			l_rc = s_restart ();					/* Returns only on a failure		*/
+		else	l_rc = n2s$net_stop_listeners ();
 		}
 
-	$PUTMSG_FAO(N2S$__EXITST, g_exit_flag, l_rc);
+	$PUTMSG_FAO(N2S$__EXITST, (int) g_exit_flag, l_rc);
 
 	return	(1 & l_rc) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

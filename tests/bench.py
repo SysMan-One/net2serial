@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # Self-contained bench for net2serial: a pty pair + a fake serial device + the gateway + TCP clients.
 # Usage: python3 tests/bench.py [<path to net2serial>]
+#
+# MODIFICATION HISTORY:
+#	04-DEC-2026	CLD	X.00-08: the listener has takeover = 0 and connlm = 1 - a second client is rejected by
+#				RAWBUSY (was DEVBUSY of the X.00-05 ownership); with the default takeover = 1 it would
+#				take the line over (tests/raw_bench.py R3).
 import os, pty, tty as ttymod, time, socket, subprocess, threading, sys, signal
 
 GW = sys.argv[1] if len(sys.argv) > 1 else './build/net2serial'
@@ -12,7 +17,7 @@ gw_dev = os.ttyname(s1)
 print("gateway tty:", gw_dev)
 
 conf = f'''listeners = (
-	{{ bind = "TCP:127.0.0.1:5599"; connlm = 8; iotmo = 3000; target = "{gw_dev}"; }}
+	{{ bind = "TCP:127.0.0.1:5599"; connlm = 1; takeover = 0; iotmo = 3000; target = "{gw_dev}"; }}
 );
 serials = (
 	{{ desc = "bench device"; device = "{gw_dev}"; chars = "115200, 8, N, 1"; flow = "NONE"; iotmo = 3000; rs485 = 0; }}
@@ -80,8 +85,8 @@ try:
     print("T3 second client got:", d, "closed:", closed)
     assert closed, "T3 the second client was not rejected"
     log = open('/tmp/n2s_gw.log').read()
-    assert 'DEVBUSY' in log, "T3 no DEVBUSY diagnostic"
-    print("T3 PASS (second client rejected with DEVBUSY, first one keeps working)")
+    assert 'RAWBUSY' in log, "T3 no RAWBUSY diagnostic"
+    print("T3 PASS (second client rejected with RAWBUSY, first one keeps working)")
 
     # first client still alive after the rejection
     c.sendall(b'still here\n')
