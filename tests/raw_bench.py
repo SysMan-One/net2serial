@@ -6,13 +6,15 @@
 #   C1..C3	- the settings: two listeners on one line, an unknown <mode> - refused (CFGREJECT); <connlm> 2 - a warning
 #   R1		- both directions, binary-clean (CR, LF, 0x00, 0xFF, the 8th bit, 0x11/0x13) on a "cooked" port (ICRNL, ISTRIP)
 #   R2		- 1 MB each way at once, the line side reads slowly (the back pressure), sha256 of both
-#   R3		- the takeover: a second client kicks the first one, the data flows on the second (RAWKICK)
-#   R4		- <takeover> = 0: the second client is rejected (RAWBUSY), the first one keeps working
-#   R5		- 40 reconnects, each one takes the line over: no thread leak
+#   R3		- <takeover> = 1: the takeover, a second client kicks the first one, the data flows on the second (RAWKICK)
+#   R4		- the default (no <takeover> key): the second client is rejected (RAWBUSY), the first one keeps working
+#   R5		- 40 reconnects, each one takes the line over (<takeover> = 1): no thread leak
 #
 # MODIFICATION HISTORY:
 #	04-DEC-2026	CLD	X.00-08: Initial revision, ported from tests/raw_bench.py of mbus-gw-t2r V.01-05 (its MODBUS
 #				listener R5 is left out); free ports, the control channel off.
+#	04-DEC-2026	CLD	X.00-08ECO01: <takeover> is 0 by default: the listener of R3/R5 has takeover = 1, the one of R4
+#				has no <takeover> key (the default refusal).
 #
 import hashlib, os, pty, signal, socket, subprocess, sys, tempfile, termios, threading, time, tty as ttymod
 
@@ -108,13 +110,13 @@ try:
     os.close(ma); os.close(sa)
 
     # ------------------------------------------------------------------ the working gateway
-    ma, sa, deva = mkpty(cooked=True)	# RAW, takeover (default)
-    mc, sc, devc = mkpty()			# RAW, takeover = 0
+    ma, sa, deva = mkpty(cooked=True)	# RAW, takeover = 1
+    mc, sc, devc = mkpty()			# RAW, the default (a second client is refused)
     os.set_blocking(ma, False); os.set_blocking(mc, False)
 
     conf = f'''listeners = (
-	{{ bind = "TCP:127.0.0.1:{RAWPORT}";  mode = "RAW"; target = "{deva}"; }},
-	{{ bind = "TCP:127.0.0.1:{RAWPORT2}"; mode = "Raw"; takeover = 0; target = "{devc}"; }}
+	{{ bind = "TCP:127.0.0.1:{RAWPORT}";  mode = "RAW"; takeover = 1; target = "{deva}"; }},
+	{{ bind = "TCP:127.0.0.1:{RAWPORT2}"; mode = "Raw"; target = "{devc}"; }}
 );
 serials = ( {serial(deva)}, {serial(devc)} );
 '''
@@ -173,7 +175,7 @@ serials = ( {serial(deva)}, {serial(devc)} );
     assert res['client'] == (N, hashlib.sha256(down).hexdigest()), f'R2 line->client {res["client"][0]} octets'
     print(f'R2 PASS (1 MB each way, sha256 match, {dt:.1f} s)')
 
-    # R3: takeover - a second client kicks the first one, the data flows on the second
+    # R3: <takeover> = 1 - a second client kicks the first one, the data flows on the second
     s2 = socket.create_connection(('127.0.0.1', RAWPORT), timeout=10)
     s1.settimeout(5)
     assert s1.recv(16) == b'', 'R3 the old client was not shut down'
@@ -183,9 +185,9 @@ serials = ( {serial(deva)}, {serial(devc)} );
     os.write(ma, b'back')
     assert recv_exact(s2, 4) == b'back', 'R3 line->client2'
     s1.close()
-    print('R3 PASS (takeover)')
+    print('R3 PASS (takeover = 1)')
 
-    # R4: <takeover> = 0 - the second client is rejected, the first one keeps working
+    # R4: the default (no <takeover>) - the second client is rejected, the first one keeps working
     c1 = socket.create_connection(('127.0.0.1', RAWPORT2), timeout=10)
     time.sleep(0.3)
     c2 = socket.create_connection(('127.0.0.1', RAWPORT2), timeout=10)
@@ -194,7 +196,7 @@ serials = ( {serial(deva)}, {serial(devc)} );
     c1.sendall(b'still')
     assert read_exact_fd(mc, 5) == b'still', 'R4 the first client is broken'
     c1.close(); c2.close()
-    print('R4 PASS (takeover = 0, RAWBUSY)')
+    print('R4 PASS (default, RAWBUSY)')
 
     # R5: 40 raw reconnects (each one takes the line over) - no thread leak
     s2.close()

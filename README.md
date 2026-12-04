@@ -47,8 +47,8 @@ Typical uses:
   - the flow control disciplines: NONE, XON/XOFF (software), RTS/CTS (hardware)
   - the RS-232 and the RS-485 specific signaling (the kernel driven direction control)
   - a single process with a multithreaded architecture: one thread per active session
-  - one client at a time per port: a new client takes the port over from the old one (or, with
-    `takeover = 0`, is refused with a clear diagnostic) instead of silently interleaving its octets
+  - one client at a time per port: a new client is refused with a clear diagnostic (or, with
+    `takeover = 1`, takes the port over from the old one) instead of silently interleaving its octets
     with somebody else's ones
   - two listener modes: `RAW` (the octets as they are) and `TELNET` (the `telnet` program, with a
     BREAK of the line: a console server for Cisco, VAX and other equipment)
@@ -272,7 +272,7 @@ the file (`%N2S-E-CFGREJECT`) and the gateway does not start; a bad value of a s
 a default is a warning (`%CFG-W-...`, `%N2S-W-CFGDEFAULTS`) and the default is taken.
 
 The keys of a listener: `bind`, `target` (required); `mode` (`"RAW"` - the default, `"TELNET"`),
-`takeover` (1 - the default, 0), `idletmo` (seconds, 1..86400, default 86400), `connlm` (1 only),
+`takeover` (0 - the default, 1), `idletmo` (seconds, 1..86400, default 86400), `connlm` (1 only),
 `iotmo` (kept, not used). A speed of `chars` must be a standard line rate (9601 is not one).
 
 ##### RAW (transparent) mode
@@ -291,8 +291,8 @@ serials = (
 
 Limits and rules:
 
- - One client at a time (`connlm` may only be 1). By default a new client **takes over**: the old
-   connection is shut down (`RAWKICK`). With `takeover = 0` the new client is rejected (`RAWBUSY`).
+ - One client at a time (`connlm` may only be 1). By default a new client is **rejected** (`RAWBUSY`).
+   With `takeover = 1` it **takes over**: the old connection is shut down (`RAWKICK`).
  - A serial line belongs to one listener: two listeners with the same `target` are an error.
  - The speed, the parity and the stop bits come from the `serials` record of the gateway. Whatever
    the remote program sets on its virtual COM port is **not** transported.
@@ -395,7 +395,7 @@ The tests are self-contained (pty pairs instead of the serial ports, loopback TC
 
 ```
 $ python3 tests/bench.py    ./build/net2serial			# round trip, 60000 octets, RAWBUSY, idle CPU, no thread leak
-$ python3 tests/raw_bench.py ./build/net2serial			# binary-clean, 1 MB each way, takeover, takeover = 0
+$ python3 tests/raw_bench.py ./build/net2serial			# binary-clean, 1 MB each way, takeover = 1, the default refusal
 $ python3 tests/issues_test.py --gw ./build/net2serial all	# replugged device, flow control, RAWSTALL, unusable ports
 $ python3 tests/ctl_test.py --gw ./build/net2serial --ctl ./build/n2s-ctl	# the control channel, TELNET, BREAK, restart
 $ (cd build && ctest)						# n2s_ctl_str: s_str() of n2s-ctl

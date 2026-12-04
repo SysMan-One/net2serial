@@ -26,6 +26,10 @@
 #					n2s-ctl, the new message codes, the troubleshooting; the chapters are rebuilt
 #					from the Markdown (the LI() helper for the lists); the ring buffers figure is
 #					dropped, the ownership figure shows the takeover instead of DEVBUSY.
+#
+#		04-DEC-2026	CLD	X.00-08ECO01: <takeover> is 0 by default: the text, the ownership figure
+#					and the LSNADDED sample are brought up to date with the guides (a second client
+#					is refused, RAWBUSY; takeover = 1 enables the takeover).
 #--
 import sys
 
@@ -426,12 +430,12 @@ def s_pack_en ():
 		'dia_client': 'TCP client', 'dia_clienttool': 'telnet, nc, a terminal',
 		'dia_oneowner': '(one owner at a time)', 'dia_device': 'Your device',
 		'dia_devicekind': 'console, PLC, UPS ...', 'dia_octets': 'a raw octets stream',
-		'dia_client2': 'A second TCP client', 'dia_rejected': 'the old one is disconnected: RAWKICK',
+		'dia_client2': 'A second TCP client', 'dia_rejected': 'the new one is refused: RAWBUSY',
 		'dia_socket': 'TCP socket', 'dia_port': 'Serial port',
 		'dia_free': 'The port is free', 'dia_owned': 'Owned by the session #N',
-		'dia_freed': 'The port is free again', 'dia_busy': 'A second client: takeover',
+		'dia_freed': 'The port is free again', 'dia_busy': 'A second client: refused',
 		'dia_accept': 'accept + acquire', 'dia_disc': 'disconnect + release',
-		'dia_second': 'the new client gets the port (takeover = 0: refused, RAWBUSY)',
+		'dia_second': 'the new client is refused (RAWBUSY; takeover = 1: it gets the port)',
 		'dia_owntitle': 'The lifecycle of the port ownership',
 		'dia_fac': 'the facility', 'dia_sev': 'the severity: S I W E F',
 		'dia_code': 'the message code (Section 6.2)',
@@ -455,10 +459,11 @@ def s_pack_en ():
 		 P('<b>One client at a time per port.</b> An octets stream has no framing: if two '
 		    'people typed into one console at once, their characters would interleave and '
 		    'neither would get a readable answer. So a serial port is given to a single session. '
-		    'When a second client comes, the first one is disconnected and the new one gets the '
-		    'port (the "takeover", the default: an operator who forgot an old window open is not '
-		    'locked out). If you want the other way --- the first client keeps the port and a '
-		    'second one is refused --- set <font face="Mono">takeover = 0</font> (see 3.3).'),
+		    'When a second client comes, it is refused (<font face="Mono">RAWBUSY</font>) and the '
+		    'first one keeps the port: this is the default. If you want the other way --- the new '
+		    'client disconnects the old one and gets the port (the "takeover": an operator who '
+		    'forgot an old window open is not locked out) --- set '
+		    '<font face="Mono">takeover = 1</font> (see 3.3).'),
 		 fig(dia_ownership(L), 'The lifecycle of the port ownership'),
 		 P('The gateway can also speak the Telnet protocol (<font face="Mono">mode = '
 		    '"TELNET"</font>, see 3.4): then the <font face="Mono">telnet</font> program can '
@@ -590,9 +595,9 @@ def s_pack_en ():
 			   'Any other word is an error. Default <font face="Mono">"RAW"</font>'),
 			('<font face="Mono">takeover</font>',
 			 'no',
-			 '<font face="Mono">1</font>: a new client kicks the current one out '
-			   '(<font face="Mono">RAWKICK</font>). <font face="Mono">0</font>: a new client is '
-			   'refused while another one is connected (<font face="Mono">RAWBUSY</font>). Default 1'),
+			 '<font face="Mono">0</font>: a new client is refused while another one is connected '
+			   '(<font face="Mono">RAWBUSY</font>). <font face="Mono">1</font>: a new client kicks '
+			   'the current one out (<font face="Mono">RAWKICK</font>). Default 0'),
 			('<font face="Mono">idletmo</font>',
 			 'no',
 			 'A session with no data in both directions for this many <b>seconds</b> is closed '
@@ -621,10 +626,11 @@ def s_pack_en ():
 		    ');'),
 		 P('The rules:'),
 		 LI('•', '<b>One client at a time.</b> <font face="Mono">connlm</font> may only be 1.'),
-		 LI('•', '<b>A new client takes over</b> (<font face="Mono">takeover = 1</font>, the '
-		    'default). The old connection is closed, the new one gets the line. The log says '
-		    '<font face="Mono">RAWKICK</font>. With <font face="Mono">takeover = 0</font> the '
-		    'old client stays and the new one is refused (<font face="Mono">RAWBUSY</font>).'),
+		 LI('•', '<b>A new client is refused</b> (<font face="Mono">takeover = 0</font>, the '
+		    'default). The old client stays and the new one is refused '
+		    '(<font face="Mono">RAWBUSY</font>). With <font face="Mono">takeover = 1</font> the '
+		    'old connection is closed and the new one gets the line (the "takeover"); the log '
+		    'says <font face="Mono">RAWKICK</font>.'),
 		 LI('•', '<b>The serial port is only for this listener.</b> Two listeners may not have the '
 		    'same <font face="Mono">target</font> (the settings are refused). The takeover works '
 		    'inside one listener.'),
@@ -667,7 +673,7 @@ def s_pack_en ():
 		 H2('3.4.  The TELNET Mode: Consoles of Cisco, VAX and Other Equipment'),
 		 P('The <font face="Mono">TELNET</font> mode is the RAW mode for the '
 		    '<font face="Mono">telnet</font> program. All the RAW rules (3.3) hold here too: one '
-		    'client, the takeover, the port is for this listener only, the speed comes from '
+		    'client, the takeover (when on), the port is for this listener only, the speed comes from '
 		    '<font face="Mono">serials</font>, a day of silence. The differences:'),
 		 LI('•', 'The gateway talks to the client in the Telnet protocol. It offers the "one '
 		    'character at a time" mode and binary data by itself. The device does the echo, not '
@@ -731,7 +737,7 @@ def s_pack_en ():
 		 P('A healthy start prints (shortened):'),
 		 C('%N2S-I-REVISNF, Rev: NET2SER X.00-08/aarch64(built at ...) (REV: 00.08.00)\n'
 		    '%N2S-I-DEVADDED, Added device #00 [</dev/ttyUSB0>, Chars: <9600, 8, N, 1>, Flow: <NONE>, ...] --- added\n'
-		    '%N2S-I-LSNADDED, Added listener #00 [Target: </dev/ttyUSB0>, Net: <TCP:0.0.0.0:5000>, Idle tmo: 86400 sec, Mode: RAW (takeover)] --- added\n'
+		    '%N2S-I-LSNADDED, Added listener #00 [Target: </dev/ttyUSB0>, Net: <TCP:0.0.0.0:5000>, Idle tmo: 86400 sec, Mode: RAW] --- added\n'
 		    '%N2S-S-DEVREADY, Device </dev/ttyUSB0> [9600 baud, 8N1, flow: NONE] --- is ready\n'
 		    '%N2S-S-LSNRRDY, [#3] Listener 0.0.0.0:5000 [Target: </dev/ttyUSB0>] --- is ready\n'
 		    '%N2S-S-CTLREADY, Control channel </var/run/net2serial.sock> --- is ready'),
@@ -866,13 +872,13 @@ def s_pack_en ():
 			   'udev sets them). It is told once; the gateway keeps trying, '
 			   '<font face="Mono">DEVREADY</font> follows once it is fixed'),
 			('<font face="Mono">%N2S-W-RAWKICK, ... the session is taken over by ...</font>',
-			 'A new client has taken the port; the old one was disconnected. By design (Section '
-			   '1). Set <font face="Mono">takeover = 0</font> if you want the first client to keep '
-			   'the port'),
+			 'A new client has taken the port; the old one was disconnected. This happens only '
+			   'with <font face="Mono">takeover = 1</font>. Set <font face="Mono">takeover = 0</font> '
+			   '(the default) if you want the first client to keep the port'),
 			('<font face="Mono">%N2S-W-RAWBUSY, ... &lt;takeover&gt; is off</font>',
-			 'The port is busy and <font face="Mono">takeover = 0</font>: the new client was '
-			   'refused. Wait, or disconnect the old one by <font face="Mono">n2s-ctl reset '
-			   'connection</font>'),
+			 'The port is busy and <font face="Mono">takeover = 0</font> (the default): the new '
+			   'client was refused. Wait, disconnect the old one by <font face="Mono">n2s-ctl reset '
+			   'connection</font>, or set <font face="Mono">takeover = 1</font>'),
 			('<font face="Mono">%N2S-E-LSNRERR, ... bind() error, errno: 98</font>',
 			 'The TCP port is taken: a second gateway instance or another program. Find it: '
 			   '<font face="Mono">sudo ss -tlnp \\| grep 5000</font>'),
@@ -1002,8 +1008,9 @@ def s_pack_en ():
 			 'A client has disconnected; its address:port is shown'),
 			('<font face="Mono">DEVBUSY</font>',
 			 'W',
-			 'Not used since X.00-08 (a second client is taken over, '
-			   '<font face="Mono">RAWKICK</font>, or refused, <font face="Mono">RAWBUSY</font>)'),
+			 'Not used since X.00-08 (a second client is refused, '
+			   '<font face="Mono">RAWBUSY</font>, or taken over with <font face="Mono">takeover = 1</font>, '
+			   '<font face="Mono">RAWKICK</font>)'),
 			('<font face="Mono">SESSTMO</font>',
 			 'W',
 			 'A session was closed after <font face="Mono">idletmo</font> seconds without data'),
@@ -1127,10 +1134,10 @@ def s_pack_en ():
 			   'the line are shown'),
 			('<font face="Mono">RAWKICK</font>',
 			 'W',
-			 'A new client has taken the port over; the old one is disconnected'),
+			 'A new client has taken the port over (<font face="Mono">takeover = 1</font>); the old one is disconnected'),
 			('<font face="Mono">RAWBUSY</font>',
 			 'W',
-			 'The port is busy and <font face="Mono">takeover = 0</font>: the new client is '
+			 'The port is busy and <font face="Mono">takeover = 0</font> (the default): the new client is '
 			   'refused'),
 			('<font face="Mono">RAWSTALL</font>',
 			 'W',
@@ -1295,12 +1302,12 @@ def s_pack_ru ():
 		'dia_client': 'TCP-клиент', 'dia_clienttool': 'telnet, nc, терминал',
 		'dia_oneowner': '(один владелец за раз)', 'dia_device': 'Ваше устройство',
 		'dia_devicekind': 'консоль, ПЛК, ИБП ...', 'dia_octets': 'сырой поток октетов',
-		'dia_client2': 'Второй TCP-клиент', 'dia_rejected': 'старый отключается: RAWKICK',
+		'dia_client2': 'Второй TCP-клиент', 'dia_rejected': 'новый получает отказ: RAWBUSY',
 		'dia_socket': 'TCP-сокет', 'dia_port': 'Порт',
 		'dia_free': 'Порт свободен', 'dia_owned': 'Занят сессией #N',
-		'dia_freed': 'Порт снова свободен', 'dia_busy': 'Второй клиент: перехват',
+		'dia_freed': 'Порт снова свободен', 'dia_busy': 'Второй клиент: отказ',
 		'dia_accept': 'accept + захват', 'dia_disc': 'отключение + освобождение',
-		'dia_second': 'новый клиент получает порт (takeover = 0: отказ, RAWBUSY)',
+		'dia_second': 'новый клиент получает отказ (RAWBUSY; takeover = 1: получает порт)',
 		'dia_owntitle': 'Жизненный цикл владения портом',
 		'dia_fac': 'подсистема', 'dia_sev': 'серьёзность: S I W E F',
 		'dia_code': 'код сообщения (раздел 6.2)',
@@ -1323,10 +1330,10 @@ def s_pack_ru ():
 		 P('<b>Один клиент на порт за раз.</b> У потока октетов нет разбивки на кадры: если бы '
 		    'два человека печатали в одну консоль одновременно, их символы перемешались бы и ни '
 		    'один не получил бы читаемого ответа. Поэтому порт отдаётся одной сессии. Когда '
-		    'приходит второй клиент, первый отключается, а новый получает порт («перехват», так '
-		    'по умолчанию: оператор, забывший открытое старое окно, не останется за дверью). '
-		    'Если нужно наоборот — первый клиент держит порт, а второму отказывают, — поставьте '
-		    '<font face="Mono">takeover = 0</font> (см. 3.3).'),
+		    'приходит второй клиент, он получает отказ (<font face="Mono">RAWBUSY</font>), а первый '
+		    'остаётся: так по умолчанию. Если нужно наоборот — новый клиент отключает старого и '
+		    'получает порт («перехват»: оператор, забывший открытое старое окно, не останется за '
+		    'дверью), — поставьте <font face="Mono">takeover = 1</font> (см. 3.3).'),
 		 fig(dia_ownership(L), 'Жизненный цикл владения портом'),
 		 P('Шлюз умеет говорить и на протоколе Telnet (<font face="Mono">mode = '
 		    '"TELNET"</font>, см. 3.4): тогда программа <font face="Mono">telnet</font> может '
@@ -1460,9 +1467,9 @@ def s_pack_ru ():
 			   'буквами. Любое другое слово — ошибка. По умолчанию <font face="Mono">"RAW"</font>'),
 			('<font face="Mono">takeover</font>',
 			 'нет',
-			 '<font face="Mono">1</font>: новый клиент выкидывает текущего '
-			   '(<font face="Mono">RAWKICK</font>). <font face="Mono">0</font>: новому клиенту '
-			   'отказывают, пока подключён другой (<font face="Mono">RAWBUSY</font>). По умолчанию 1'),
+			 '<font face="Mono">0</font>: новому клиенту отказывают, пока подключён другой '
+			   '(<font face="Mono">RAWBUSY</font>). <font face="Mono">1</font>: новый клиент '
+			   'выкидывает текущего (<font face="Mono">RAWKICK</font>). По умолчанию 0'),
 			('<font face="Mono">idletmo</font>',
 			 'нет',
 			 'Сессия без данных в обе стороны столько <b>секунд</b> закрывается '
@@ -1491,10 +1498,11 @@ def s_pack_ru ():
 		    ');'),
 		 P('Правила:'),
 		 LI('•', '<b>Один клиент за раз.</b> <font face="Mono">connlm</font> может быть только 1.'),
-		 LI('•', '<b>Новый клиент забирает линию</b> (<font face="Mono">takeover = 1</font>, по '
-		    'умолчанию). Старое соединение закрывается, новое получает линию. В журнале — '
-		    '<font face="Mono">RAWKICK</font>. При <font face="Mono">takeover = 0</font> старый '
-		    'клиент остаётся, а новому отказывают (<font face="Mono">RAWBUSY</font>).'),
+		 LI('•', '<b>Новому клиенту отказывают</b> (<font face="Mono">takeover = 0</font>, по '
+		    'умолчанию). Старый клиент остаётся, а новому отказывают '
+		    '(<font face="Mono">RAWBUSY</font>). При <font face="Mono">takeover = 1</font> '
+		    'старое соединение закрывается, а новое получает линию («перехват»); в журнале — '
+		    '<font face="Mono">RAWKICK</font>.'),
 		 LI('•', '<b>Последовательный порт — только для этого слушателя.</b> Два слушателя не могут '
 		    'иметь один <font face="Mono">target</font> (настройки отвергаются). Перехват '
 		    'работает внутри одного слушателя.'),
@@ -1536,7 +1544,7 @@ def s_pack_ru ():
 		 H2('3.4.  Режим TELNET: консоли Cisco, VAX и другого оборудования'),
 		 P('Режим <font face="Mono">TELNET</font> — это режим RAW для программы '
 		    '<font face="Mono">telnet</font>. Все правила RAW (3.3) действуют и здесь: один '
-		    'клиент, перехват, порт только для этого слушателя, скорость из '
+		    'клиент, перехват (когда включён), порт только для этого слушателя, скорость из '
 		    '<font face="Mono">serials</font>, сутки тишины. Отличия:'),
 		 LI('•', 'Шлюз говорит с клиентом на протоколе Telnet. Он сам предлагает режим «по одному '
 		    'символу» и двоичные данные. Эхо делает устройство, а не '
@@ -1599,7 +1607,7 @@ def s_pack_ru ():
 		 P('Здоровый запуск печатает (сокращённо):'),
 		 C('%N2S-I-REVISNF, Rev: NET2SER X.00-08/aarch64(built at ...) (REV: 00.08.00)\n'
 		    '%N2S-I-DEVADDED, Added device #00 [</dev/ttyUSB0>, Chars: <9600, 8, N, 1>, Flow: <NONE>, ...] --- added\n'
-		    '%N2S-I-LSNADDED, Added listener #00 [Target: </dev/ttyUSB0>, Net: <TCP:0.0.0.0:5000>, Idle tmo: 86400 sec, Mode: RAW (takeover)] --- added\n'
+		    '%N2S-I-LSNADDED, Added listener #00 [Target: </dev/ttyUSB0>, Net: <TCP:0.0.0.0:5000>, Idle tmo: 86400 sec, Mode: RAW] --- added\n'
 		    '%N2S-S-DEVREADY, Device </dev/ttyUSB0> [9600 baud, 8N1, flow: NONE] --- is ready\n'
 		    '%N2S-S-LSNRRDY, [#3] Listener 0.0.0.0:5000 [Target: </dev/ttyUSB0>] --- is ready\n'
 		    '%N2S-S-CTLREADY, Control channel </var/run/net2serial.sock> --- is ready'),
@@ -1734,12 +1742,13 @@ def s_pack_ru ():
 			   'Сообщается один раз; шлюз продолжает пробовать, после исправления будет '
 			   '<font face="Mono">DEVREADY</font>'),
 			('<font face="Mono">%N2S-W-RAWKICK, ... the session is taken over by ...</font>',
-			 'Новый клиент забрал порт; старого отключили. Так задумано (раздел 1). Поставьте '
-			   '<font face="Mono">takeover = 0</font>, если порт должен оставаться у первого клиента'),
+			 'Новый клиент забрал порт; старого отключили. Так бывает только при '
+			   '<font face="Mono">takeover = 1</font>. Поставьте <font face="Mono">takeover = 0</font> '
+			   '(по умолчанию), если порт должен оставаться у первого клиента'),
 			('<font face="Mono">%N2S-W-RAWBUSY, ... &lt;takeover&gt; is off</font>',
-			 'Порт занят, а <font face="Mono">takeover = 0</font>: новому клиенту отказано. '
-			   'Подождите или отключите старого командой <font face="Mono">n2s-ctl reset '
-			   'connection</font>'),
+			 'Порт занят, а <font face="Mono">takeover = 0</font> (по умолчанию): новому клиенту '
+			   'отказано. Подождите, отключите старого командой <font face="Mono">n2s-ctl reset '
+			   'connection</font> или поставьте <font face="Mono">takeover = 1</font>'),
 			('<font face="Mono">%N2S-E-LSNRERR, ... bind() error, errno: 98</font>',
 			 'TCP-порт занят: второй экземпляр шлюза или другая программа. Найдите: '
 			   '<font face="Mono">sudo ss -tlnp \\| grep 5000</font>'),
@@ -1866,9 +1875,9 @@ def s_pack_ru ():
 			 'Клиент отключился; показан его адрес:порт'),
 			('<font face="Mono">DEVBUSY</font>',
 			 'W',
-			 'Не используется с X.00-08 (второй клиент забирает порт, '
-			   '<font face="Mono">RAWKICK</font>, или получает отказ, '
-			   '<font face="Mono">RAWBUSY</font>)'),
+			 'Не используется с X.00-08 (второй клиент получает отказ, '
+			   '<font face="Mono">RAWBUSY</font>, или при <font face="Mono">takeover = 1</font> '
+			   'забирает порт, <font face="Mono">RAWKICK</font>)'),
 			('<font face="Mono">SESSTMO</font>',
 			 'W',
 			 'Сессия закрыта после <font face="Mono">idletmo</font> секунд без данных'),
@@ -1989,10 +1998,10 @@ def s_pack_ru ():
 			 'Сессия (RAW или TELNET) началась / закончилась; показаны октеты в линию и из линии'),
 			('<font face="Mono">RAWKICK</font>',
 			 'W',
-			 'Новый клиент забрал порт; старый отключён'),
+			 'Новый клиент забрал порт (<font face="Mono">takeover = 1</font>); старый отключён'),
 			('<font face="Mono">RAWBUSY</font>',
 			 'W',
-			 'Порт занят, а <font face="Mono">takeover = 0</font>: новому клиенту отказано'),
+			 'Порт занят, а <font face="Mono">takeover = 0</font> (по умолчанию): новому клиенту отказано'),
 			('<font face="Mono">RAWSTALL</font>',
 			 'W',
 			 'Клиент ушёл, линия не берёт его последние данные (CTS снят, XOFF): данные брошены'),

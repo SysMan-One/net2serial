@@ -3,9 +3,9 @@
 # Usage: python3 tests/bench.py [<path to net2serial>]
 #
 # MODIFICATION HISTORY:
-#	04-DEC-2026	CLD	X.00-08: the listener has takeover = 0 and connlm = 1 - a second client is rejected by
-#				RAWBUSY (was DEVBUSY of the X.00-05 ownership); with the default takeover = 1 it would
-#				take the line over (tests/raw_bench.py R3).
+#	04-DEC-2026	CLD	X.00-08: the listener has connlm = 1 and no <takeover> key - a second client is rejected by
+#				RAWBUSY (was DEVBUSY of the X.00-05 ownership); the default <takeover> is 0 (X.00-08ECO01);
+#				with takeover = 1 it would take the line over (tests/raw_bench.py R3).
 import os, pty, tty as ttymod, time, socket, subprocess, threading, sys, signal
 
 GW = sys.argv[1] if len(sys.argv) > 1 else './build/net2serial'
@@ -17,7 +17,7 @@ gw_dev = os.ttyname(s1)
 print("gateway tty:", gw_dev)
 
 conf = f'''listeners = (
-	{{ bind = "TCP:127.0.0.1:5599"; connlm = 1; takeover = 0; iotmo = 3000; target = "{gw_dev}"; }}
+	{{ bind = "TCP:127.0.0.1:5599"; connlm = 1; iotmo = 3000; target = "{gw_dev}"; }}
 );
 serials = (
 	{{ desc = "bench device"; device = "{gw_dev}"; chars = "115200, 8, N, 1"; flow = "NONE"; iotmo = 3000; rs485 = 0; }}

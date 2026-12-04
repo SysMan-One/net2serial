@@ -1,6 +1,6 @@
 #define	__MODULE__	"N2S-MAIN"
-#define	__IDENT__	"X.00-08"
-#define	__REV__		"00.08.00"
+#define	__IDENT__	"X.00-08ECO01"
+#define	__REV__		"00.08.01"
 
 /*
 **++
@@ -94,8 +94,8 @@
 **	04-DEC-2026	CLD	X.00-08 / REV: 00.08.00 - What mbus-gw-t2r V.01-05 has for its RAW listener mode, its
 **				TELNET mode and its control channel (see N2S-TTY, N2S-NET, N2S-CTL, the n2s-ctl
 **				utility). The new keys of a listener: <mode> ("RAW" - the default, "TELNET": the Telnet
-**				framing, IAC BRK is a BREAK of the line), <takeover> (1 - the default: a new client
-**				takes the line over from the current one; 0 - it is rejected, RAWBUSY), <idletmo> (the
+**				framing, IAC BRK is a BREAK of the line), <takeover> (0 - the default: a new client
+**				is rejected, RAWBUSY; 1 - it takes the line over from the current one, RAWKICK), <idletmo> (the
 **				idle session timeout, seconds, default and maximum 86400; was 1200 for everybody).
 **				<connlm> is 1 only (one client per port): another value is a warning and 1 is taken
 **				(it was the backlog of listen(), which is N2S$K_LISTEN_BACKLOG now); <iotmo> of a
@@ -114,6 +114,10 @@
 **				signals blocked while one is served, SIGERR), was signal(); <g_exit_flag>, <g_trace> are
 **				volatile sig_atomic_t (defs.h). The /CONFIG, /LOGFILE, /SETTINGS values take
 **				ASC$K_SZ - 1 octets at most (the ASC keeps its NUL). LSNADDED shows the mode and <idletmo>.
+**
+**	04-DEC-2026	CLD	X.00-08ECO01 / REV: 00.08.01 - <takeover> is 0 by default (N2S$K_TAKEOVER_DEF): a second
+**				client is refused (RAWBUSY), as before X.00-08 - the user's decision; takeover = 1
+**				enables the takeover (RAWKICK).
 **
 **--
 */
@@ -337,7 +341,7 @@ static const CFG$SCHEMA	s_cfg_listener[] =					/* An element of <listeners> */
 		.help = "the idle session timeout, seconds" },
 	{ .name = "mode",	.type = CFG$K_TYPE_KWD,		.kwd = s_cfg_mode_kwd, .help = "RAW or TELNET" },
 	{ .name = "takeover",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = 0, .max = 1,
-		.help = "1 - a new client takes the line over, 0 - it is rejected" },
+		.help = "1 - a new client takes the line over, 0 (the default) - it is rejected" },
 	{ .name = NULL }
 };
 

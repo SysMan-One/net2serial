@@ -14,6 +14,9 @@
 #
 #	MODIFICATION HISTORY:
 #
+#	04-DEC-2026	CLD	X.00-08ECO01: the package version is 0.8.1 (REV 00.08.01 of src/main.c): <takeover> of a
+#				listener is 0 by default.
+#
 #	04-DEC-2026	CLD	X.00-08: the control channel - src/ctl.c (N2S-CTL) and src/ctlproto.h (the
 #				AVProto TLV protocol) in the gateway; the control utility n2s-ctl (src/n2s_ctl.c,
 #				it shares the message catalogue) is built and installed next to the gateway, its
@@ -65,7 +68,7 @@ include(CheckSymbolExists)
 
 #
 #   The package version is taken from __REV__ of the head module (src/main.c): the IDENT/REV
-#   pair is the single source of the revision, X.00-08 -> REV 00.08.00 -> VERSION 0.8.0.
+#   pair is the single source of the revision, X.00-08ECO01 -> REV 00.08.01 -> VERSION 0.8.1.
 #
 file (STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c" N2S_REV_LINE REGEX "^#define[ \t]+__REV__[ \t]+\"[0-9.]+\"")
 string (REGEX REPLACE ".*\"([0-9]+)\.([0-9]+)\.([0-9]+)\".*" "\\1;\\2;\\3" N2S_REV_LIST "${N2S_REV_LINE}")

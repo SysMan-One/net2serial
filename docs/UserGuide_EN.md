@@ -26,10 +26,10 @@ protocol.
 
 **One client at a time per port.** An octets stream has no framing: if two people typed into
 one console at once, their characters would interleave and neither would get a readable answer.
-So a serial port is given to a single session. When a second client comes, the first one is
-disconnected and the new one gets the port (the "takeover", the default: an operator who forgot
-an old window open is not locked out). If you want the other way --- the first client keeps the
-port and a second one is refused --- set `takeover = 0` (see 3.3).
+So a serial port is given to a single session. When a second client comes, it is
+refused (`RAWBUSY`) and the first one keeps the port: this is the default. If you want the other
+way --- the new client disconnects the old one and gets the port (the "takeover": an operator who
+forgot an old window open is not locked out) --- set `takeover = 1` (see 3.3).
 
 The gateway can also speak the Telnet protocol (`mode = "TELNET"`, see 3.4): then the `telnet`
 program can send a BREAK to a console of a router or of a VAX. A small program `n2s-ctl` shows who
@@ -136,7 +136,7 @@ each fix.
 | `bind` | **yes** | Where to listen: `TCP:<IP address>:<port>`. Port 1..65535; `0.0.0.0` means every interface. UDP is not supported |
 | `target` | **yes** | Which serial port to connect to. Must match a `device` from `serials` exactly, character by character |
 | `mode` | no | `"RAW"` --- the octets as they are (see 3.3); `"TELNET"` --- the same for the `telnet` program, with BREAK (see 3.4). Upper or lower case. Any other word is an error. Default `"RAW"` |
-| `takeover` | no | `1`: a new client kicks the current one out (`RAWKICK`). `0`: a new client is refused while another one is connected (`RAWBUSY`). Default 1 |
+| `takeover` | no | `0`: a new client is refused while another one is connected (`RAWBUSY`). `1`: a new client kicks the current one out (`RAWKICK`). Default 0 |
 | `idletmo` | no | A session with no data in both directions for this many **seconds** is closed (`SESSTMO`), 1..86400. Default 86400 (one day) |
 | `connlm` | no | How many clients at once: only 1. Another value is a warning and 1 is taken. (Up to X.00-07 it was the backlog of the listening socket) |
 | `iotmo` | no | Kept for the old settings files, not used. 1..600000 |
@@ -163,9 +163,9 @@ serials = (
 The rules:
 
 - **One client at a time.** `connlm` may only be 1.
-- **A new client takes over** (`takeover = 1`, the default). The old connection is closed, the new
-  one gets the line. The log says `RAWKICK`. With `takeover = 0` the old client stays and the
-  new one is refused (`RAWBUSY`).
+- **A new client is refused** (`takeover = 0`, the default). The old client stays and the new one
+  is refused (`RAWBUSY`). With `takeover = 1` the old connection is closed and the new one gets
+  the line (the "takeover"); the log says `RAWKICK`.
 - **The serial port is only for this listener.** Two listeners may not have the same `target`
   (the settings are refused). The takeover works inside one listener.
 - **The speed and the parity are taken from the gateway.** They come from the `serials` record.
@@ -200,7 +200,7 @@ or the command `n2s-ctl send break` (4.3). The second one works for a RAW listen
 ### 3.4. The TELNET mode: consoles of Cisco, VAX and other equipment
 
 The `TELNET` mode is the RAW mode for the `telnet` program. All the RAW rules (3.3) hold here too:
-one client, the takeover, the port is for this listener only, the speed comes from `serials`, a day
+one client, the takeover (when on), the port is for this listener only, the speed comes from `serials`, a day
 of silence. The differences:
 
 - The gateway talks to the client in the Telnet protocol. It offers the "one character at a time"
@@ -266,7 +266,7 @@ A healthy start prints (shortened):
 ```
 %N2S-I-REVISNF, Rev: NET2SER X.00-08/aarch64(built at ...) (REV: 00.08.00)
 %N2S-I-DEVADDED, Added device #00 [</dev/ttyUSB0>, Chars: <9600, 8, N, 1>, Flow: <NONE>, ...] --- added
-%N2S-I-LSNADDED, Added listener #00 [Target: </dev/ttyUSB0>, Net: <TCP:0.0.0.0:5000>, Idle tmo: 86400 sec, Mode: RAW (takeover)] --- added
+%N2S-I-LSNADDED, Added listener #00 [Target: </dev/ttyUSB0>, Net: <TCP:0.0.0.0:5000>, Idle tmo: 86400 sec, Mode: RAW] --- added
 %N2S-S-DEVREADY, Device </dev/ttyUSB0> [9600 baud, 8N1, flow: NONE] --- is ready
 %N2S-S-LSNRRDY, [#3] Listener 0.0.0.0:5000 [Target: </dev/ttyUSB0>] --- is ready
 %N2S-S-CTLREADY, Control channel </var/run/net2serial.sock> --- is ready
@@ -398,8 +398,8 @@ dislikes.**
 | `%N2S-W-DEVABSENT, Device <...> is absent` | The port cannot be opened now: the adapter is unplugged, the name is wrong (errno 2 in `DEVOPNERR` before it), or another program holds it (errno 16). The TCP port works, the gateway tries the device every second; a client is disconnected at once meanwhile. Run `dmesg \| tail` after plugging it in; check `device`; find a holder: `sudo fuser /dev/ttyUSB0` |
 | `%N2S-E-DEVOPNERR, ... errno: 13` then `%N2S-E-TGTOPNERR` | Permission denied: the TCP port of this device is not started. Run with `sudo`, or add yourself to the `dialout` group. `errno: 25` --- the file is not a serial port |
 | `%N2S-E-DEVOPNERR, ... errno: 13` while running | The adapter came back, but without the access rights (often for a moment, while udev sets them). It is told once; the gateway keeps trying, `DEVREADY` follows once it is fixed |
-| `%N2S-W-RAWKICK, ... the session is taken over by ...` | A new client has taken the port; the old one was disconnected. By design (Section 1). Set `takeover = 0` if you want the first client to keep the port |
-| `%N2S-W-RAWBUSY, ... <takeover> is off` | The port is busy and `takeover = 0`: the new client was refused. Wait, or disconnect the old one by `n2s-ctl reset connection` |
+| `%N2S-W-RAWKICK, ... the session is taken over by ...` | A new client has taken the port; the old one was disconnected. This happens only with `takeover = 1`. Set `takeover = 0` (the default) if you want the first client to keep the port |
+| `%N2S-W-RAWBUSY, ... <takeover> is off` | The port is busy and `takeover = 0` (the default): the new client was refused. Wait, disconnect the old one by `n2s-ctl reset connection`, or set `takeover = 1` |
 | `%N2S-E-LSNRERR, ... bind() error, errno: 98` | The TCP port is taken: a second gateway instance or another program. Find it: `sudo ss -tlnp \| grep 5000` |
 | `%N2S-E-LSNRERR, ... errno: 13` | Ports below 1024 need root. Run with `sudo`, or take a port above 1024 |
 | `%N2S-E-DEVLOST, ... the device is lost` | The serial port has died under a live session --- almost always an unplugged USB adapter. The session is closed. Plug it back: `DEVREADY` comes within a second, then reconnect |
@@ -440,7 +440,7 @@ dislikes.**
 | `LSNRERR` | E | `bind()`/`listen()` failed for a TCP port; `errno` says why (98 = taken, 13 = privileges) |
 | `NETCONN` | S | A client has connected; its address:port and the listener are shown |
 | `NETDISCN` | S | A client has disconnected; its address:port is shown |
-| `DEVBUSY` | W | Not used since X.00-08 (a second client is taken over, `RAWKICK`, or refused, `RAWBUSY`) |
+| `DEVBUSY` | W | Not used since X.00-08 (a second client is refused, `RAWBUSY`, or taken over with `takeover = 1`, `RAWKICK`) |
 | `SESSTMO` | W | A session was closed after `idletmo` seconds without data |
 | `NETIOERR` | E | Not used since X.00-08 (see `NETSYSERR`) |
 | `TTYIOERR` | E | Not used since X.00-08 (see `TTYSYSERR`) |
@@ -477,8 +477,8 @@ dislikes.**
 | `DEVLOST` | E | The serial port has gone under the gateway (an unplugged adapter): it is closed and opened again every second |
 | `DEVABSENT` | W | The serial port is not there now; it is opened every second, the clients are disconnected meanwhile |
 | `RAWSTART`, `RAWSTOP` | I | A session (RAW or TELNET) has started / has ended; the octets to the line and from the line are shown |
-| `RAWKICK` | W | A new client has taken the port over; the old one is disconnected |
-| `RAWBUSY` | W | The port is busy and `takeover = 0`: the new client is refused |
+| `RAWKICK` | W | A new client has taken the port over (`takeover = 1`); the old one is disconnected |
+| `RAWBUSY` | W | The port is busy and `takeover = 0` (the default): the new client is refused |
 | `RAWSTALL` | W | The client has gone, the line does not take its last data (CTS off, an XOFF): the data is thrown away |
 | `FLOWNOTSET` | W | The driver has not taken `flow = "RTS/CTS"`: the line works without the flow control |
 | `TXNOPURGE` | W | The output of a USB adapter cannot be thrown away; it may still go to the line |

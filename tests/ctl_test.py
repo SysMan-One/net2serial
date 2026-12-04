@@ -11,8 +11,8 @@
 #   util	- n2s-ctl: the abbreviations (sho conn, sho gw, sho ser, sho lin), the tables, exit statuses
 #   cont	- n2s-ctl SHOW CONNECTIONS /CONTINUOUS=1 redraws until SIGINT, exits 0
 #   reset	- RESET CONNECTIONS by id, by address:port, by address, /ALL; the clients get a FIN, CTLRESET in the log
-#   raw		- a RAW listener: its session and the live octet counters, the takeover (RAWKICK), <takeover> = 0
-#		  (RAWBUSY, the rejected counter)
+#   raw		- a RAW listener: its session and the live octet counters, the default refusal of a second client (no
+#		  <takeover> key: RAWBUSY, the rejected counter), <takeover> = 1 (the takeover, RAWKICK)
 #   telnet	- a TELNET listener: the offer of ECHO/SGA/BINARY, the refusals, 0xFF doubled both ways, the subnegotiation
 #		  dropped, CR NUL / CR LF of a client without BINARY, IAC BRK -> BRKSENT, the mode in SHOW
 #   brk		- SEND BREAK: by device and by line number, to a line with and without a session, the duration
@@ -23,9 +23,12 @@
 #   sock	- the socket rights 0660, a stale socket of a killed gateway is replaced, a second gateway on the same
 #		  socket goes on without the control channel (CTLBUSY) and does not steal it; /CONTROL=NONE
 #   check	- /CHECK and the rules of the settings: two listeners on one line, <connlm> other than 1, a bad <mode>,
-#		  a speed which is not a line rate, <takeover> out of range
+#		  a speed which is not a line rate, <takeover> out of range; the default and <takeover> = 1 in LSNADDED
 #
 # MODIFICATION HISTORY:
+#	04-DEC-2026	CLD	X.00-08ECO01: <takeover> is 0 by default: raw tests the plain default refusal (no key) and the
+#				takeover with takeover = 1; telnet and brk listeners say takeover = 1 where they need it; check
+#				expects Mode: RAW by default and RAW (takeover) with takeover = 1.
 #	04-DEC-2026	CLD	X.00-08: Initial revision, ported from tests/ctl_test.py of mbus-gw-t2r V.01-05 (proto, util,
 #				cont, reset, raw, telnet, brk, restart, sock); the MODBUS clients are echo clients of RAW
 #				listeners, one listener per line; check is new.
@@ -428,7 +431,7 @@ def t_reset():
 
 
 def t_raw():
-    gw, (rl, r0) = setup('raw', 2)
+    gw, (rl, r0) = setup('raw', 2, lextra='takeover = 1;')
     sk = socket.create_connection(('127.0.0.1', rl.port), timeout=5)
     sk.sendall(b'x' * 100)
     got = b''
@@ -452,16 +455,16 @@ def t_raw():
     check('raw reset', rc == 0 and s2.closed(), out)
     s2.close()
     close_all(gw, (rl, r0))
-    # <takeover> = 0: the second client is rejected, counted
-    gw, (rl,) = setup('raw0', 1, lextra='takeover = 0;')
+    # The default (no <takeover> key): the second client is rejected, counted
+    gw, (rl,) = setup('raw0', 1)
     c1 = Client(rl.port)
     c1.echo(b'one')
     c2 = Client(rl.port)
-    check('raw takeover = 0: the second client is rejected (RAWBUSY)', c2.closed() and gw.wait_log('RAWBUSY'), gw.text()[-400:])
-    check('raw takeover = 0: the first client works', c1.echo(b'still') == b'still')
+    check('raw default: the second client is rejected (RAWBUSY)', c2.closed() and gw.wait_log('RAWBUSY'), gw.text()[-400:])
+    check('raw default: the first client works', c1.echo(b'still') == b'still')
     _, recs, _ = request(gw.sock, 'SHOW_CONNECTIONS')
     lsn = recs_of(recs, 'LISTENER')
-    check('raw takeover = 0: accepted 1, rejected 1', lsn and lsn[0]['accepted'] == 1 and lsn[0]['rejected'] == 1, str(lsn))
+    check('raw default: accepted 1, rejected 1', lsn and lsn[0]['accepted'] == 1 and lsn[0]['rejected'] == 1, str(lsn))
     c1.close(); c2.close()
     close_all(gw, (rl,))
 
@@ -471,7 +474,7 @@ OFFER = bytes([IAC, WILL, 1, IAC, WILL, 3, IAC, DO, 3, IAC, WILL, 0, IAC, DO, 0]
 
 
 def t_telnet():
-    gw, (rl,) = setup('telnet', 1, mode='TELNET')
+    gw, (rl,) = setup('telnet', 1, mode='TELNET', lextra='takeover = 1;')
     check('telnet listener added', 'TELNET (takeover)' in gw.text(), gw.text()[-400:])
     sk = socket.create_connection(('127.0.0.1', rl.port), timeout=5)
     got = recv_for(sk)
@@ -513,7 +516,7 @@ def t_telnet():
 
 
 def t_brk():
-    gw, (l0, rl) = setup('brk', 2)
+    gw, (l0, rl) = setup('brk', 2, lextra='takeover = 1;')
 
     def brk(*tlvs):
         return request(gw.sock, 'SEND_BREAK', *tlvs, timeout=20)
@@ -636,7 +639,9 @@ def t_check():
         return p.returncode, p.stdout + p.stderr
 
     rc, out = run('good', '{ bind = "TCP:127.0.0.1:5990"; target = "/dev/null"; }')
-    check('check good settings: CHECKOK, exit 0', rc == 0 and 'CHECKOK' in out and 'Mode: RAW (takeover)' in out, out[-400:])
+    check('check good settings: CHECKOK, exit 0', rc == 0 and 'CHECKOK' in out and 'Mode: RAW]' in out, out[-400:])
+    rc, out = run('tk1', '{ bind = "TCP:127.0.0.1:5990"; takeover = 1; target = "/dev/null"; }')
+    check('check takeover 1: Mode: RAW (takeover)', rc == 0 and 'CHECKOK' in out and 'Mode: RAW (takeover)]' in out, out[-400:])
     rc, out = run('twolsn', '{ bind = "TCP:127.0.0.1:5990"; target = "/dev/null"; }, { bind = "TCP:127.0.0.1:5991"; mode = "TELNET"; target = "/dev/null"; }')
     check('check two listeners on one line: refused', rc != 0 and 'needs the serial line for itself' in out and 'CFGREJECT' in out, out[-400:])
     rc, out = run('connlm', '{ bind = "TCP:127.0.0.1:5990"; connlm = 8; target = "/dev/null"; }')
@@ -647,7 +652,7 @@ def t_check():
     check('check speed 9601: not a line rate, the default is taken', rc == 0 and 'not a line rate' in out and 'CHARSDEF' in out
           and 'taken: 9600, 8, N, 1' in out, out[-500:])
     rc, out = run('takeover', '{ bind = "TCP:127.0.0.1:5990"; takeover = 2; idletmo = 0; target = "/dev/null"; }')
-    check('check takeover 2, idletmo 0: warnings, the defaults', rc == 0 and out.count('CFG-W-') == 2 and 'Idle tmo: 86400 sec, Mode: RAW (takeover)' in out,
+    check('check takeover 2, idletmo 0: warnings, the defaults', rc == 0 and out.count('CFG-W-') == 2 and 'Idle tmo: 86400 sec, Mode: RAW]' in out,
           out[-500:])
 
 

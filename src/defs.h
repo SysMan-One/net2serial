@@ -142,7 +142,7 @@ enum {
 #define		N2S$K_STOPBITS_DEF	1
 #define		N2S$K_CONNLM_DEF	1				/* <connlm>: one client per port		*/
 #define		N2S$K_IDLETMO_DEF	N2S$K_IDLETMO_MAX		/* <idletmo>: a console may be silent for hours	*/
-#define		N2S$K_TAKEOVER_DEF	1				/* <takeover>: a new client kicks the old one	*/
+#define		N2S$K_TAKEOVER_DEF	0				/* <takeover>: 0 - a new client is refused	*/
 
 /*
  *  The relay of the octets between a TCP client and a serial line
