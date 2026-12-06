@@ -21,7 +21,8 @@
 #				prefix /usr, the settings in /etc/net2serial, cmake/deb/, cmake/rpm/), the systemd unit
 #				contrib/net2serial.service.in (N2S_SYSTEMD_UNIT, installed disabled); the OpenWrt feed
 #				is openwrt/; the Debian changelog and copyright go to the docs. No code change.
-#				The licence is Apache-2.0 (LICENSE, NOTICE).
+#				The licence is Apache-2.0 (LICENSE, NOTICE). libatomic (MIPS32) is a dependency
+#				of the .deb, .rpm and OpenWrt packages.
 #
 #	04-DEC-2026	CLD	X.00-08ECO01: the package version is 0.8.1 (REV 00.08.01 of src/main.c): <takeover> of a
 #				listener is 0 by default.
@@ -358,6 +359,9 @@ if (N2S_DEB_SHLIBDEPS)
 else ()
 	set (CPACK_DEBIAN_PACKAGE_SHLIBDEPS	OFF)
 	set (CPACK_DEBIAN_PACKAGE_DEPENDS	"libc6 (>= 2.34)")
+	if (N2S_ATOMIC_LIB)						# MIPS32: the 64 bits atomics from libatomic
+		string (APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", libatomic1")
+	endif ()
 endif ()
 set (CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
 	${CMAKE_CURRENT_BINARY_DIR}/deb/conffiles
@@ -390,6 +394,9 @@ set (CPACK_RPM_PACKAGE_GROUP		"Applications/Communications")
 set (CPACK_RPM_PACKAGE_URL		"https://github.com/napilab/net2serial")
 set (CPACK_RPM_PACKAGE_AUTOREQPROV	OFF)
 set (CPACK_RPM_PACKAGE_REQUIRES		"glibc >= 2.34")
+if (N2S_ATOMIC_LIB)
+	string (APPEND CPACK_RPM_PACKAGE_REQUIRES ", libatomic")		# AUTOREQPROV is OFF
+endif ()
 set (CPACK_RPM_POST_INSTALL_SCRIPT_FILE		${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/post)
 set (CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE	${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/preun)
 set (CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE	${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/postun)

@@ -295,7 +295,7 @@ jobs:
           pkgs="build-essential cmake dpkg-dev file git ca-certificates crossbuild-essential-$ARCH qemu-user rpm cpio"
           if [ "${{ matrix.libc }}" = apt ]; then
             dpkg --add-architecture "$ARCH"
-            pkgs="$pkgs libc6:$ARCH"
+            pkgs="$pkgs libc6:$ARCH libatomic1:$ARCH"	# dpkg-shlibdeps: net2serial needs libatomic on mipsel
           fi
           apt-get update
           apt-get install --yes --no-install-recommends $pkgs

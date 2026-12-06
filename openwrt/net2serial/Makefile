@@ -49,6 +49,8 @@ define Package/net2serial
   CATEGORY:=Network
   TITLE:=A yet another Network to Serial gateway
   URL:=https://github.com/napilab/net2serial
+  # libatomic: the 64 bits __atomic_*() of a 32 bits CPU (MIPS32, ARMv5, PowerPC)
+  DEPENDS:=+(arm||armeb||mips||mipsel||powerpc):libatomic
 endef
 
 define Package/net2serial/description
