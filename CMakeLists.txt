@@ -11,8 +11,16 @@
 #		$ make -s
 #		$ sudo make install
 #		$ sudo make uninstall
+#	The packages (see the end of this file; they need the prefix /usr):
+#		$ cmake ../ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DN2S_SYSTEMD_UNIT=ON
+#		$ make -s && cpack -G DEB && cpack -G RPM
 #
 #	MODIFICATION HISTORY:
+#
+#	06-DEC-2026	RRL	X.00-08ECO01: the DEB and RPM packages by CPack (cpack -G DEB, cpack -G RPM; the
+#				prefix /usr, the settings in /etc/net2serial, cmake/deb/, cmake/rpm/), the systemd unit
+#				contrib/net2serial.service.in (N2S_SYSTEMD_UNIT, installed disabled); the OpenWrt feed
+#				is openwrt/; the Debian changelog and copyright go to the docs. No code change.
 #
 #	04-DEC-2026	CLD	X.00-08ECO01: the package version is 0.8.1 (REV 00.08.01 of src/main.c): <takeover> of a
 #				listener is 0 by default.
@@ -225,13 +233,28 @@ endif ()
 #			share/doc/net2serial/	- README, BLOCKNOTE, the User Guides, the reference configs
 #			share/man/man8/n2s-ctl.8
 #
+set (N2S_CONFDIR "${CMAKE_INSTALL_FULL_SYSCONFDIR}/net2serial")
+
+#	The systemd unit with the paths of this prefix (the binaries, the settings file, the docs)
+configure_file (contrib/net2serial.service.in ${CMAKE_CURRENT_BINARY_DIR}/net2serial.service @ONLY)
+
 install (TARGETS ${N2S_TARGET} ${N2S_CTL_TARGET}
 	RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR}
 )
 
+install (FILES cmake/deb/copyright DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
 find_program (N2S_GZIP gzip)
 set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/n2s-ctl.8")
+set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deb/changelog.Debian")
 if (N2S_GZIP)
+	execute_process (COMMAND "${N2S_GZIP}" -n -9 -c "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deb/changelog.Debian"
+		OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/changelog.Debian.gz" RESULT_VARIABLE l_gzip_result)
+	if (NOT l_gzip_result STREQUAL "0")
+		message (FATAL_ERROR "Failed to compress cmake/deb/changelog.Debian: ${l_gzip_result}")
+	endif ()
+	install (FILES "${CMAKE_CURRENT_BINARY_DIR}/changelog.Debian.gz" DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
 	execute_process (COMMAND "${N2S_GZIP}" -n -9 -c "${CMAKE_CURRENT_SOURCE_DIR}/docs/n2s-ctl.8"
 		OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/n2s-ctl.8.gz" RESULT_VARIABLE l_gzip_result)
 	if (NOT l_gzip_result STREQUAL "0")
@@ -240,14 +263,18 @@ if (N2S_GZIP)
 	install (FILES "${CMAKE_CURRENT_BINARY_DIR}/n2s-ctl.8.gz" DESTINATION ${CMAKE_INSTALL_MANDIR}/man8)
 else ()
 	install (FILES docs/n2s-ctl.8 DESTINATION ${CMAKE_INSTALL_MANDIR}/man8)
+	install (FILES cmake/deb/changelog.Debian DESTINATION ${CMAKE_INSTALL_DOCDIR})
 endif ()
 
 install (FILES
 	README.md
 	README_RU.md
 	BLOCKNOTE.md
+	LICENSE
+	NOTICE
 	net2serial.conf
 	net2serial_settings.conf
+	${CMAKE_CURRENT_BINARY_DIR}/net2serial.service
 	docs/UserGuide_EN.md
 	docs/UserGuide_RU.md
 	docs/UserGuide_EN.pdf
@@ -258,17 +285,24 @@ install (FILES
 #	The configuration files are put to etc/ only when they are absent: an update must not
 #	destroy the has been tuned working configuration.
 install (CODE "
-	file (MAKE_DIRECTORY \"\$ENV{DESTDIR}${CMAKE_INSTALL_FULL_SYSCONFDIR}/net2serial\")
+	file (MAKE_DIRECTORY \"\$ENV{DESTDIR}${N2S_CONFDIR}\")
 	foreach (l_conf net2serial.conf net2serial_settings.conf)
-		set (l_dst \"\$ENV{DESTDIR}${CMAKE_INSTALL_FULL_SYSCONFDIR}/net2serial/\${l_conf}\")
+		set (l_dst \"\$ENV{DESTDIR}${N2S_CONFDIR}/\${l_conf}\")
 		if (NOT EXISTS \"\${l_dst}\")
 			file (INSTALL \"${CMAKE_CURRENT_SOURCE_DIR}/\${l_conf}\"
-				DESTINATION \"${CMAKE_INSTALL_FULL_SYSCONFDIR}/net2serial\")	# file (INSTALL) adds DESTDIR itself
+				DESTINATION \"${N2S_CONFDIR}\")	# file (INSTALL) adds DESTDIR itself
 		else ()
 			message (STATUS \"Keeping the existing \${l_dst}\")
 		endif ()
 	endforeach ()
 ")
+
+#	The systemd unit is installed only when explicitly requested (the packages do).
+option (N2S_SYSTEMD_UNIT "Install the systemd unit (for the .deb and .rpm packages)" OFF)
+
+if (N2S_SYSTEMD_UNIT)
+	install (FILES ${CMAKE_CURRENT_BINARY_DIR}/net2serial.service DESTINATION /usr/lib/systemd/system)
+endif ()
 
 #	'make uninstall': removes everything from install_manifest.txt; the configuration files
 #	which were kept (not overwritten) at the install time are not touched.
@@ -285,3 +319,101 @@ add_custom_target(files_config SOURCES
 	README.md
 	BLOCKNOTE.md
 )
+
+
+#------------------------------------------------------------------------------------------------------
+#	The .deb package: 'cpack -G DEB' in the build directory. The configuration files are conffiles -
+#	dpkg keeps the has been tuned ones on an upgrade; the unit is installed disabled.
+#
+configure_file (cmake/deb/conffiles.in ${CMAKE_CURRENT_BINARY_DIR}/deb/conffiles @ONLY)
+
+set (CPACK_GENERATOR			"DEB")
+set (CPACK_PACKAGE_NAME			"${PROJECT_NAME}")
+set (CPACK_PACKAGE_VENDOR		"StarLet Squad")
+set (CPACK_PACKAGE_CONTACT		"Ruslan R. Laishev <zator@yandex.ru>")
+set (CPACK_PACKAGE_DESCRIPTION_SUMMARY	"Network to Serial gateway")
+set (CPACK_DEBIAN_PACKAGE_DESCRIPTION	"The gateway gives TCP clients (RAW or TELNET, with the BREAK of the line) the serial lines.
+It includes a local monitoring and control utility, n2s-ctl.")
+set (CPACK_PACKAGING_INSTALL_PREFIX	"${CMAKE_INSTALL_PREFIX}")
+configure_file (cmake/package-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/package-config.cmake @ONLY)
+set (CPACK_PROJECT_CONFIG_FILE		"${CMAKE_CURRENT_BINARY_DIR}/package-config.cmake")
+set (CPACK_DEBIAN_FILE_NAME		DEB-DEFAULT)		# <name>_<version>-<release>_<arch>.deb
+set (CPACK_DEBIAN_PACKAGE_RELEASE	1)
+set (CPACK_DEBIAN_PACKAGE_SECTION	"net")
+set (CPACK_DEBIAN_PACKAGE_HOMEPAGE	"https://github.com/napilab/net2serial")
+
+#	libc6 (>= ...) by dpkg-shlibdeps; a cross build for an architecture which Debian 12 has no more
+#	(mips) has no libc6:<arch> package for dpkg-shlibdeps to look at: -DN2S_DEB_SHLIBDEPS=OFF
+#	gives the only dependency - the glibc of the build - explicitly.
+option (N2S_DEB_SHLIBDEPS "Dependencies of the .deb by dpkg-shlibdeps" ON)
+
+if (N2S_DEB_SHLIBDEPS)
+	set (CPACK_DEBIAN_PACKAGE_SHLIBDEPS	ON)
+else ()
+	set (CPACK_DEBIAN_PACKAGE_SHLIBDEPS	OFF)
+	set (CPACK_DEBIAN_PACKAGE_DEPENDS	"libc6 (>= 2.34)")
+endif ()
+set (CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+	${CMAKE_CURRENT_BINARY_DIR}/deb/conffiles
+	${CMAKE_CURRENT_SOURCE_DIR}/cmake/deb/postinst
+	${CMAKE_CURRENT_SOURCE_DIR}/cmake/deb/prerm
+	${CMAKE_CURRENT_SOURCE_DIR}/cmake/deb/postrm
+)
+set (CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
+
+#	A cross build names the architecture of the package: dpkg of the build host would give its own
+set (N2S_DEB_ARCH "" CACHE STRING "The Debian architecture of the .deb of a cross build (armhf, mips, mipsel, mips64el)")
+
+if (N2S_DEB_ARCH)
+	set (CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${N2S_DEB_ARCH}")
+endif ()
+
+#------------------------------------------------------------------------------------------------------
+#	The .rpm package: 'cpack -G RPM' in the build directory (needs rpmbuild). The same file layout as
+#	of the .deb; the configuration files are %config(noreplace) - rpm keeps the tuned ones
+#	on an upgrade; the unit is installed disabled, the scriptlets are cmake/rpm/{post,preun,postun}.
+#
+#	The dependency scan of rpmbuild is off: the host of a cross build cannot scan a foreign ELF, so
+#	the only run-time requirement - the glibc of the build (2.34, Debian 12) - is given explicitly.
+#	yaLIBCFG and StarLet are linked statically - nothing else is needed.
+#
+set (CPACK_RPM_FILE_NAME		RPM-DEFAULT)		# <name>-<version>-<release>.<arch>.rpm
+set (CPACK_RPM_PACKAGE_RELEASE		1)
+set (CPACK_RPM_PACKAGE_LICENSE		"Apache-2.0")		# see LICENSE, NOTICE
+set (CPACK_RPM_PACKAGE_GROUP		"Applications/Communications")
+set (CPACK_RPM_PACKAGE_URL		"https://github.com/napilab/net2serial")
+set (CPACK_RPM_PACKAGE_AUTOREQPROV	OFF)
+set (CPACK_RPM_PACKAGE_REQUIRES		"glibc >= 2.34")
+set (CPACK_RPM_POST_INSTALL_SCRIPT_FILE		${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/post)
+set (CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE	${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/preun)
+set (CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE	${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/postun)
+set (CPACK_PACKAGE_RELOCATABLE		OFF)			# the unit is in /usr/lib/...: not relocatable
+set (CPACK_RPM_PACKAGE_DESCRIPTION	"A yet another Network to Serial gateway: the TCP clients (RAW or TELNET) to the RS-485/RS-232 serial lines.
+The unit net2serial.service is installed disabled: tune the settings file, then 'systemctl enable --now net2serial'.")
+set (CPACK_RPM_USER_FILELIST
+	"%config(noreplace) ${N2S_CONFDIR}/net2serial.conf"
+	"%config(noreplace) ${N2S_CONFDIR}/net2serial_settings.conf"
+)
+
+#	CPack marks the files installed to an absolute path (the unit) as %config, and owns the
+#	directories of systemd: the unit is an ordinary file, the directories belong to systemd.
+if (N2S_SYSTEMD_UNIT)
+	list (APPEND CPACK_RPM_USER_FILELIST "%attr(0644,root,root) /usr/lib/systemd/system/net2serial.service")
+endif ()
+set (CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION "/usr/lib/systemd;/usr/lib/systemd/system;/usr/sbin;/usr/share/man;/usr/share/man/man8")
+
+#	A cross build names the architecture of the package (x86_64, armv7hl, aarch64, mips, mipsel,
+#	mips64el) - CPack takes the one of the build host otherwise. The binary is of a foreign
+#	architecture: rpmbuild must neither strip it by the strip of the host nor make a debuginfo.
+set (N2S_RPM_ARCH "" CACHE STRING "The rpm architecture of the .rpm of a cross build (armv7hl, mips, mipsel, mips64el)")
+
+set (CPACK_RPM_SPEC_MORE_DEFINE "%define _build_id_links none")		# no /usr/lib/.build-id/ links
+
+if (N2S_RPM_ARCH)
+	set (CPACK_RPM_PACKAGE_ARCHITECTURE "${N2S_RPM_ARCH}")
+	set (CPACK_RPM_SPEC_MORE_DEFINE "%define _build_id_links none
+%define __os_install_post %{nil}
+%define debug_package %{nil}")
+endif ()
+
+include (CPack)

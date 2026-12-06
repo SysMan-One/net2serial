@@ -1,0 +1,7 @@
+net2serial - a gateway from TCP clients to serial lines (RAW, TELNET, the control channel n2s-ctl)
+Copyright 2025-2026 StarLet Squad and Ruslan R. Laishev
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It links statically the StarLet utility routines (https://gitlab.com/SysMan-One/utility_routines)
+and yaLIBCFG (https://github.com/SysMan-One/yaLIBCFG), both by the same authors, Apache-2.0.

@@ -1,0 +1,611 @@
+#++
+#   DESCRIPTION: The .deb/.rpm packages of the gateway (amd64, arm64, ...) for a GitHub Release
+#
+#   AUTHOR: Ruslan R. Laishev (BMF, The BadAss SysMan)
+#
+#   CREATION DATE: 06-DEC-2026
+#
+#	A push of the tag that is the __IDENT__ of src/main.c (X.00-08ECO01; the package version
+#	follows __REV__: X.00-08ECO01 -> 0.8.1) builds the packages and attaches them, the User
+#	Guide PDFs and the sources tarball to the Release of that tag; the tags v<VERSION> (v0.8.1)
+#	and V<MM>.<NN>.<E> (V01.00.0) are taken too. The manual run (Actions -> release -> Run
+#	workflow) with the <tag> input does the same for an existing tag (the files of its Release are
+#	replaced); without it - only builds and tests the packages of the branch, see the run's artifacts.
+#
+#	The packages are built on Debian 12 (bookworm): the binary needs glibc >= 2.34 only (bookworm,
+#	trixie, Ubuntu 22.04 and newer); yaLIBCFG and StarLet are linked statically.
+#	Every .deb is installed, upgraded, removed and purged on bookworm, trixie and noble before the release;
+#	the service itself is started and checked by test-systemd (Ubuntu 24.04, amd64).
+#
+#	The .rpm (cpack -G RPM, the same build tree as of the .deb: x86_64, aarch64) is installed and
+#	checked on Fedora and Rocky Linux 9 (glibc >= 2.34) before the release.
+#
+#	The .deb and .rpm for armhf (armv7hl), mips, mipsel and mips64el are cross builds on bookworm
+#	(Debian 13 has no MIPS); they are started under qemu-user (no image of Debian/Fedora to install
+#	them into); the .rpm of them is only checked to be built and not stripped. Debian 12 has no mips (big endian) any more: the cross compiler is there, but no
+#	libc6:mips for dpkg-shlibdeps, so the .deb of mips depends on "libc6 (>= 2.34)" given explicitly.
+#	StarLet (its HEAD: 1.9.11 at least) and yaLIBCFG (its release tag YALIBCFG_TAG, 1.4 at least)
+#	are built from their sources for every target. The OpenWrt packages are built by the official
+#	SDK containers from the feed openwrt/: .ipk by 24.10, .apk by 25.12; those of x86_64 and
+#	mips_24kc are installed and started in the OpenWrt rootfs images.
+#
+#	SHA256SUMS is signed by minisign when the repository has the MINISIGN_KEY secret (a secret key
+#	without a password); without it the Release goes out with SHA256SUMS only (a warning).
+#
+#	MODIFICATION HISTORY:
+#
+#	06-DEC-2026	RRL	X.00-08ECO01: the initial revision, ported from the release workflow of mbus-gw-t2r
+#				(V.01-05): the same jobs; the checks start net2serial with a settings file whose
+#				serial line is absent (the listener stays up, DEVABSENT) and look at SHOW GATEWAY of
+#				n2s-ctl and at a TCP connection to the listener; the minisign signature is optional.
+#--
+
+name: release
+
+on:
+  push:
+    tags: ['v*', 'V*', 'X.*']             # V* takes V.aa-bb[ECOcc] and V<MM>.<NN>.<E>
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag (X.00-08ECO01, V.01-00) to build and release; empty - build only"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  STARLET_REPO: "https://gitlab.com/SysMan-One/utility_routines.git"
+  YALIBCFG_REPO: "https://github.com/SysMan-One/yaLIBCFG.git"
+  YALIBCFG_TAG: "X.01-04"
+
+jobs:
+  deb:
+    name: build ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, rpm: x86_64,  runner: ubuntu-24.04 }
+          - { arch: arm64, rpm: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: debian:bookworm
+    steps:
+      - name: Install prerequisites
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential cmake \
+            dpkg-dev file git ca-certificates rpm lintian
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build and install StarLet
+        run: |
+          git clone --depth 1 "$STARLET_REPO" /tmp/starlet
+          git -C /tmp/starlet log -1 --format='StarLet: %H %cd'
+          cmake -S /tmp/starlet -B /tmp/starlet/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/starlet/build -j "$(nproc)"
+          cmake --install /tmp/starlet/build
+
+      - name: Build and install yaLIBCFG
+        run: |
+          git clone --depth 1 --branch "$YALIBCFG_TAG" "$YALIBCFG_REPO" /tmp/yalibcfg
+          git -C /tmp/yalibcfg log -1 --format='yaLIBCFG: %H %cd'
+          cmake -S /tmp/yalibcfg -B /tmp/yalibcfg/build -DCMAKE_BUILD_TYPE=Release \
+            -DYALIBCFG_M_HELPLIB=OFF -DYALIBCFG_M_EXAMPLES=OFF -DYALIBCFG_M_TESTS=OFF
+          cmake --build /tmp/yalibcfg/build -j "$(nproc)"
+          cmake --install /tmp/yalibcfg/build
+
+      - name: Build the gateway and the package
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DN2S_SYSTEMD_UNIT=ON -DN2S_TESTS=OFF
+          cmake --build build -j "$(nproc)"
+          cd build && cpack -G DEB && cpack -G RPM
+
+      - name: Check the packages
+        run: |
+          deb=$(ls build/*.deb)
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          lintian "$deb"
+          case "$deb" in *_${{ matrix.arch }}.deb) ;; *) echo "Wrong architecture: $deb"; exit 1;; esac
+          rpm=$(ls build/*.rpm)
+          case "$rpm" in *.${{ matrix.rpm }}.rpm) ;; *) echo "Wrong architecture: $rpm"; exit 1;; esac
+          rpm -qpi "$rpm"
+          rpm -qp --scripts "$rpm"
+          rpm -qp --requires "$rpm"
+          rpm -qp --qf '[%{FILENAMES} %{FILEFLAGS:fflags}\n]' "$rpm" | tee rpm.files
+          grep -q 'net2serial_settings.conf cn$' rpm.files      # %config(noreplace)
+          grep -q 'net2serial.conf cn$' rpm.files
+          grep -q '^/usr/lib/systemd/system/net2serial.service' rpm.files
+          file build/net2serial
+          readelf -d build/net2serial | grep NEEDED
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            build/*.deb
+            build/*.rpm
+          if-no-files-found: error
+
+  test:
+    name: test ${{ matrix.arch }} on ${{ matrix.distro }}
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        distro: ['debian:bookworm', 'debian:trixie', 'ubuntu:noble']
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.distro }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+
+      - name: Install, preserve configuration, remove and purge
+        run: |
+          apt-get update
+          apt-get install --yes ./*.deb
+          test -f /etc/net2serial/net2serial_settings.conf
+          echo '# tuned by hand' >> /etc/net2serial/net2serial_settings.conf
+          apt-get install --yes --reinstall ./*.deb
+          grep -q '^# tuned by hand' /etc/net2serial/net2serial_settings.conf
+          version=$(dpkg-deb --field ./*.deb Version)
+          dpkg-deb -R ./*.deb /tmp/n2s-upgrade
+          sed -i "s/^Version: .*/Version: ${version}+test1/" /tmp/n2s-upgrade/DEBIAN/control
+          dpkg-deb --build /tmp/n2s-upgrade /tmp/n2s-upgrade.deb
+          dpkg -i /tmp/n2s-upgrade.deb
+          grep -q '^# tuned by hand' /etc/net2serial/net2serial_settings.conf
+          test -f /usr/lib/systemd/system/net2serial.service
+          test -f /usr/share/doc/net2serial/copyright
+          dpkg-deb --contents ./*.deb | grep -q 'usr/share/man/man8/n2s-ctl.8.gz'
+          test ! -e /opt/net2serial
+          if ldd /usr/sbin/net2serial | grep 'not found'; then exit 1; fi
+          out=$(/usr/sbin/net2serial 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q 'REVISNF'
+          /usr/sbin/n2s-ctl help | grep -q 'RESTART GATEWAY'
+          apt-get remove --yes net2serial
+          grep -q '^# tuned by hand' /etc/net2serial/net2serial_settings.conf
+          apt-get purge --yes net2serial
+          test ! -e /etc/net2serial/net2serial_settings.conf
+
+  test-systemd:
+    name: test package with systemd
+    needs: deb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-amd64
+
+      - name: Install and exercise the service
+        run: |
+          wait_for_control() {
+            for attempt in $(seq 1 30); do
+              if sudo /usr/sbin/n2s-ctl SHOW GATEWAY | tee /dev/stderr | grep -q 'listeners: 1 (1 up)'; then return 0; fi
+              sleep 1
+            done
+            sudo systemctl status net2serial.service || true
+            return 1
+          }
+          # the listener of the settings below accepts a TCP connection (the serial line is absent: the
+          # gateway retries it every second, DEVABSENT, and keeps the listener up)
+          wait_for_tcp() {
+            for attempt in $(seq 1 30); do
+              if timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1502'; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          sudo apt-get install --yes ./*.deb
+          if systemctl is-enabled --quiet net2serial.service; then exit 1; fi    # bash -e ignores a "! cmd"
+          sudo tee /etc/net2serial/net2serial_settings.conf >/dev/null <<'EOF'
+          listeners = ({ bind = "TCP:127.0.0.1:1502"; target = "/dev/ttyN2S-test"; });
+          serials = ({ device = "/dev/ttyN2S-test"; chars = "9600, 8, N, 1"; });
+          EOF
+          sudo systemctl enable --now net2serial.service
+          systemctl is-active --quiet net2serial.service
+          wait_for_control
+          wait_for_tcp
+          sudo systemctl reload net2serial.service
+          sudo apt-get install --yes --reinstall ./*.deb
+          systemctl is-enabled --quiet net2serial.service
+          systemctl is-active --quiet net2serial.service
+          wait_for_control
+          enabled_link=/etc/systemd/system/multi-user.target.wants/net2serial.service
+          test -L "$enabled_link"
+          sudo apt-get remove --yes net2serial
+          if systemctl is-active --quiet net2serial.service; then exit 1; fi
+          test -L "$enabled_link"                 # the enabled state is configuration: kept until a purge
+          test -f /etc/net2serial/net2serial_settings.conf
+          sudo apt-get install --yes ./*.deb      # back from the removed state: enabled and started again
+          systemctl is-active --quiet net2serial.service
+          wait_for_control
+          wait_for_tcp
+          sudo apt-get purge --yes net2serial
+          test ! -L "$enabled_link"
+          test ! -e /etc/net2serial/net2serial_settings.conf
+
+  test-rpm:
+    name: test ${{ matrix.rpm }} on ${{ matrix.distro }}
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ['fedora:latest', 'rockylinux:9']
+        arch: [amd64, arm64]                 # a real key: an include alone would give arm64 twice
+        include:
+          - { arch: amd64, rpm: x86_64,  runner: ubuntu-24.04 }
+          - { arch: arm64, rpm: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.distro }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+
+      - name: Install, upgrade-in-place, keep the configuration and start the gateway
+        run: |
+          dnf install --assumeyes ./*.rpm
+          test -f /usr/lib/systemd/system/net2serial.service
+          test -f /etc/net2serial/net2serial_settings.conf
+          echo '# tuned by hand' >> /etc/net2serial/net2serial_settings.conf
+          rpm -Uvh --replacepkgs --define '_pkgverify_level digest' ./*.rpm   # %config(noreplace): the tuned file stays
+          grep -q '^# tuned by hand' /etc/net2serial/net2serial_settings.conf
+          if ldd /usr/sbin/net2serial | grep 'not found'; then exit 1; fi
+          out=$(/usr/sbin/net2serial 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q 'REVISNF'
+          /usr/sbin/n2s-ctl help | grep -q 'RESTART GATEWAY'
+          test -x /usr/sbin/n2s-ctl
+          rpm -e net2serial
+          test ! -e /usr/sbin/n2s-ctl
+          test ! -e /usr/sbin/net2serial
+          test ! -e /usr/lib/systemd/system/net2serial.service
+
+  cross:
+    name: build ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: mipsel,   triplet: mipsel-linux-gnu,         qemu: qemu-mipsel,   rpm: mipsel,   proc: mipsel,   libc: apt, sysroot: / }
+          - { arch: mips64el, triplet: mips64el-linux-gnuabi64,  qemu: qemu-mips64el, rpm: mips64el, proc: mips64el, libc: apt, sysroot: / }
+          - { arch: armhf,    triplet: arm-linux-gnueabihf,      qemu: qemu-arm,      rpm: armv7hl,  proc: armv7l,   libc: apt, sysroot: / }
+          - { arch: mips,     triplet: mips-linux-gnu,           qemu: qemu-mips,     rpm: mips,     proc: mips,     libc: none, sysroot: /usr/mips-linux-gnu }
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    env:
+      ARCH: ${{ matrix.arch }}
+      TRIPLET: ${{ matrix.triplet }}
+      PROC: ${{ matrix.proc }}
+    steps:
+      #	Debian 12 has no mips (big endian): no libc6:mips to install (dpkg-shlibdeps needs it), the
+      #	compiler and its C library (libc6-dev-mips-cross, /usr/mips-linux-gnu) are there
+      - name: Install prerequisites
+        run: |
+          pkgs="build-essential cmake dpkg-dev file git ca-certificates crossbuild-essential-$ARCH qemu-user rpm cpio"
+          if [ "${{ matrix.libc }}" = apt ]; then
+            dpkg --add-architecture "$ARCH"
+            pkgs="$pkgs libc6:$ARCH"
+          fi
+          apt-get update
+          apt-get install --yes --no-install-recommends $pkgs
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build and install StarLet
+        run: |
+          git clone --depth 1 "$STARLET_REPO" /tmp/starlet
+          git -C /tmp/starlet log -1 --format='StarLet: %H %cd'
+          cmake -S /tmp/starlet -B /tmp/starlet/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
+            -DCMAKE_INSTALL_PREFIX=/opt/cross
+          cmake --build /tmp/starlet/build -j "$(nproc)"
+          cmake --install /tmp/starlet/build
+
+      - name: Build and install yaLIBCFG
+        run: |
+          git clone --depth 1 --branch "$YALIBCFG_TAG" "$YALIBCFG_REPO" /tmp/yalibcfg
+          git -C /tmp/yalibcfg log -1 --format='yaLIBCFG: %H %cd'
+          cmake -S /tmp/yalibcfg -B /tmp/yalibcfg/build -DCMAKE_BUILD_TYPE=Release \
+            -DYALIBCFG_M_HELPLIB=OFF -DYALIBCFG_M_EXAMPLES=OFF -DYALIBCFG_M_TESTS=OFF \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
+            -DCMAKE_PREFIX_PATH=/opt/cross -DCMAKE_INSTALL_PREFIX=/opt/cross
+          cmake --build /tmp/yalibcfg/build -j "$(nproc)"
+          cmake --install /tmp/yalibcfg/build
+
+      - name: Build the gateway and the package
+        run: |
+          shlibdeps=ON; test "${{ matrix.libc }}" = apt || shlibdeps=OFF          # no libc6:mips for dpkg-shlibdeps
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DN2S_SYSTEMD_UNIT=ON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
+            -DCMAKE_PREFIX_PATH=/opt/cross -DN2S_DEB_ARCH="$ARCH" -DN2S_DEB_SHLIBDEPS="$shlibdeps" \
+            -DN2S_RPM_ARCH=${{ matrix.rpm }} -DN2S_TESTS=OFF
+          grep -q '^HAVE_TIOCRS485:INTERNAL=1' build/CMakeCache.txt || { echo 'No RS-485 (TIOCSRS485)'; exit 1; }
+          cmake --build build -j "$(nproc)"
+          cd build && cpack -G DEB && cpack -G RPM
+
+      - name: Check the packages
+        run: |
+          deb=$(ls build/*.deb)
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          case "$deb" in *_${ARCH}.deb) ;; *) echo "Wrong architecture: $deb"; exit 1;; esac
+          rpm=$(ls build/*.rpm)
+          case "$rpm" in *.${{ matrix.rpm }}.rpm) ;; *) echo "Wrong architecture: $rpm"; exit 1;; esac
+          rpm -qpi "$rpm"
+          rpm -qp --scripts "$rpm"
+          rpm -qp --requires "$rpm"
+          rpm -qp --qf '[%{FILENAMES} %{FILEFLAGS:fflags}\n]' "$rpm" | tee rpm.files
+          grep -q 'net2serial_settings.conf cn$' rpm.files      # %config(noreplace)
+          grep -q 'net2serial.conf cn$' rpm.files
+          grep -q '^/usr/lib/systemd/system/net2serial.service' rpm.files
+          # DEB strips with the target toolchain; RPM retains its cross-built binary.
+          rpm2cpio "$rpm" | cpio -i --quiet --to-stdout ./usr/sbin/net2serial > rpm.bin
+          dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/sbin/net2serial > deb.bin
+          chmod +x deb.bin
+          file rpm.bin | grep -q 'not stripped'
+          file deb.bin | grep -q ', stripped'
+          deb_out=$(${{ matrix.qemu }} -L ${{ matrix.sysroot }} deb.bin 2>&1 || true)
+          echo "$deb_out" | grep -q 'REVISNF'
+          file build/net2serial
+          readelf -d build/net2serial | grep NEEDED
+          out=$(${{ matrix.qemu }} -L ${{ matrix.sysroot }} build/net2serial 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q 'REVISNF'
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            build/*.deb
+            build/*.rpm
+          if-no-files-found: error
+
+  openwrt:
+    name: openwrt ${{ matrix.arch }} ${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [mips_24kc, mipsel_24kc, aarch64_cortex-a53, arm_cortex-a7, arm_cortex-a7_neon-vfpv4, x86_64]
+        release: ['24.10', '25.12']
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build by the OpenWrt SDK
+        uses: openwrt/gh-action-sdk@v11
+        env:
+          ARCH: ${{ matrix.arch }}-openwrt-${{ matrix.release }}
+          FEEDNAME: net2serial
+          PACKAGES: net2serial
+          V: sc                               # 'c': VERBOSE=1 of CMake, the compile lines are in logs/
+
+      - name: Check the package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir out
+          ls -l bin/packages/$ARCH/net2serial/
+          for f in bin/packages/$ARCH/net2serial/net2serial*; do
+            case "$f" in
+              *.ipk)                            # tar.gz: debian-binary, control.tar.gz, data.tar.gz
+                cp "$f" out/
+                mkdir ipk && tar -xzf "$f" -C ipk && tar -xzf ipk/data.tar.gz -C ipk
+                tar -xzOf ipk/control.tar.gz ./control
+                find ipk -type f | sort
+                file ipk/usr/sbin/net2serial
+                readelf -d ipk/usr/sbin/net2serial | grep NEEDED ;;
+              *.apk)                            # net2serial-0.8.1-r1.apk -> net2serial_0.8.1-r1_<arch>.apk
+                v=${f##*/net2serial-}; v=${v%.apk}
+                cp "$f" "out/net2serial_${v}_${ARCH}.apk" ;;
+            esac
+          done
+          ls -l out
+          test -n "$(ls out)"
+          grep -rq -- '-DHAVE_TIOCRS485' logs/ || { echo 'No RS-485 (TIOCSRS485)'; exit 1; }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: owrt-${{ matrix.arch }}-${{ matrix.release }}
+          path: out/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: logs-openwrt-${{ matrix.arch }}-${{ matrix.release }}
+          path: logs/
+          if-no-files-found: ignore
+
+  openwrt-test:
+    name: test openwrt ${{ matrix.arch }} ${{ matrix.release }}
+    needs: openwrt
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [mips_24kc, x86_64]
+        release: ['24.10', '25.12']
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: owrt-${{ matrix.arch }}-${{ matrix.release }}
+          path: pkg
+
+      - name: qemu-user for MIPS
+        if: matrix.arch == 'mips_24kc'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-user-static
+          ls /proc/sys/fs/binfmt_misc/ | grep qemu-mips
+
+      - name: Install, start and remove the gateway
+        run: |
+          cat > pkg/test.sh <<'EOF'
+          set -ex
+          mkdir -p /var/lock /var/run
+          if ls /pkg/*.ipk > /dev/null 2>&1; then           # No feed update: no dependencies
+            opkg install /pkg/*.ipk
+            opkg install --force-reinstall /pkg/*.ipk
+          else
+            apk add --allow-untrusted /pkg/*.apk
+          fi
+          test -x /usr/sbin/net2serial
+          test -x /etc/init.d/net2serial
+          test -f /etc/config/net2serial
+          test -f /etc/net2serial/net2serial.conf
+          test -f /etc/net2serial/net2serial_settings.conf
+          out=$(/usr/sbin/net2serial 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q 'REVISNF'
+          test -x /usr/sbin/n2s-ctl
+          /usr/sbin/n2s-ctl help | grep -q 'RESTART GATEWAY'
+          cat > /tmp/n2s_test.conf <<'CFG'
+          listeners = ({ bind = "TCP:127.0.0.1:1502"; target = "/dev/ttyN2S-test"; });
+          serials = ({ device = "/dev/ttyN2S-test"; chars = "9600, 8, N, 1"; });
+          CFG
+          /usr/sbin/net2serial /settings=/tmp/n2s_test.conf /control=/tmp/n2s.sock > /tmp/n2s.log 2>&1 &
+          gw=$!
+          sleep 3
+          cat /tmp/n2s.log
+          /usr/sbin/n2s-ctl SHOW GATEWAY /socket=/tmp/n2s.sock | tee /tmp/n2s.show
+          grep -q 'listeners: 1 (1 up)' /tmp/n2s.show
+          kill $gw
+          if ls /pkg/*.ipk > /dev/null 2>&1; then opkg remove net2serial; else apk del net2serial; fi
+          EOF
+          docker run --rm --platform linux/${{ matrix.arch }} -v "$PWD/pkg:/pkg" openwrt/rootfs:${{ matrix.arch }}-openwrt-${{ matrix.release }} /bin/sh /pkg/test.sh
+
+  release:
+    name: GitHub Release
+    needs: [test, test-systemd, test-rpm, cross, openwrt-test]
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V') || startsWith(github.ref, 'refs/tags/X.') || startsWith(inputs.tag, 'v') || startsWith(inputs.tag, 'V') || startsWith(inputs.tag, 'X.')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: src
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: '{linux,owrt}-*'
+          merge-multiple: true
+
+      - name: Collect the files and SHA256SUMS
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          ident=$(sed -n 's/^#define[[:space:]]*__IDENT__[[:space:]]*"\(.*\)"/\1/p' src/src/main.c)
+          test -n "$ident"
+          # The tag is the IDENT (X.aa-bb[ECOcc] or V.aa-bb[ECOcc]): it must be the __IDENT__ of the tree,
+          # the package version is aa.bb.cc without the leading zeros (V.01-01ECO02 -> 1.1.2, V.01-01 -> 1.1.0)
+          # and must be the one CMake takes from __REV__. The older tags v<VERSION> (the field test, v0.13.5)
+          # and V<MM>.<NN>.<E> (the product, V01.01.0): the tag without the prefix and the leading zeros.
+          # The ECO of the form X./V. is two digits, no more and no less: V.01-01ECO2 is refused.
+          re='^[XV]\.([0-9][0-9])-([0-9][0-9])(ECO([0-9][0-9]))?$'
+          if [[ "$TAG" =~ $re ]]; then
+            test "$TAG" = "$ident" || { echo "::error::the tag $TAG is not the __IDENT__ $ident of src/main.c"; exit 1; }
+            VER=$((10#${BASH_REMATCH[1]})).$((10#${BASH_REMATCH[2]})).$((10#${BASH_REMATCH[4]:-0}))
+            rev=$(sed -n 's/^#define[[:space:]]*__REV__[[:space:]]*"\([0-9.]*\)".*/\1/p' src/src/main.c)
+            rver=$(echo "$rev" | sed -E 's/(^|\.)0+([0-9])/\1\2/g')
+            test "$VER" = "$rver" || { echo "::error::the tag $TAG (version $VER) is not __REV__ $rev ($rver) of src/main.c"; exit 1; }
+          elif [[ "$TAG" == [XV].* ]]; then
+            echo "::error::the tag $TAG is not of the form X.aa-bb[ECOcc] or V.aa-bb[ECOcc] (two digits each)"; exit 1
+          else
+            VER=$(echo "${TAG#[vV]}" | sed -E 's/(^|\.)0+([0-9])/\1\2/g')
+          fi
+          for l in EN RU; do
+            cp "src/docs/UserGuide_$l.pdf" "net2serial-$ident-UserGuide_$l.pdf"
+          done
+          git -C src archive --format=tar.gz --prefix="net2serial-$ident/" \
+            -o "$PWD/net2serial-$ident.tar.gz" HEAD
+          ls -l *.deb *.rpm *.ipk *.apk *.pdf *.tar.gz
+          for pkg in *.deb *.rpm *.ipk *.apk; do      # The tag must be the package version
+            case "$pkg" in net2serial_${VER}-*|net2serial-${VER}-*) ;; *) echo "$pkg does not match $TAG"; exit 1;; esac
+          done
+          for pkg in net2serial_${VER}-*_amd64.deb; do
+            test -f "$pkg"
+            DEB_RELEASE=${pkg#net2serial_${VER}-}
+            DEB_RELEASE=${DEB_RELEASE%_amd64.deb}
+          done
+          for pkg in net2serial-${VER}-*.x86_64.rpm; do
+            test -f "$pkg"
+            RPM_RELEASE=${pkg#net2serial-${VER}-}
+            RPM_RELEASE=${RPM_RELEASE%.x86_64.rpm}
+          done
+          test -n "$DEB_RELEASE" && test -n "$RPM_RELEASE"
+          sha256sum *.deb *.rpm *.ipk *.apk *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "DEB_RELEASE=$DEB_RELEASE" >> "$GITHUB_ENV"
+          echo "RPM_RELEASE=$RPM_RELEASE" >> "$GITHUB_ENV"
+
+      # One minisign signature over SHA256SUMS vouches for every file of the release - when the
+      # repository has the MINISIGN_KEY secret (the secret key, no password); without it the release
+      # goes out unsigned (a warning) and SHA256SUMS alone is attached. The key lives in the runner's
+      # temporary directory for this step only; the signature is checked with the public key made of
+      # the secret one before anything is published.
+      - name: Sign SHA256SUMS
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [ -z "${MINISIGN_KEY}" ]
+          then
+            echo "::warning::no MINISIGN_KEY secret - the release goes out without SHA256SUMS.minisig"
+            exit 0
+          fi
+          sudo apt-get update -q && sudo apt-get install -y -q minisign
+          key="${RUNNER_TEMP}/minisign.key"
+          trap 'rm -f "${key}"' EXIT
+          ( umask 077; printf '%s\n' "${MINISIGN_KEY}" > "${key}" )
+          minisign -S -s "${key}" -m SHA256SUMS \
+            -t "net2serial ${TAG} SHA256SUMS signed $(date -u +%d-%b-%Y | tr a-z A-Z)"
+          minisign -R -s "${key}" -p "${RUNNER_TEMP}/minisign.pub"
+          minisign -Vm SHA256SUMS -p "${RUNNER_TEMP}/minisign.pub"
+          echo "MINISIGN_PUB=$(sed -n 2p "${RUNNER_TEMP}/minisign.pub")" >> "$GITHUB_ENV"
+
+      - name: Attach the packages to the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          files=$(ls *.deb *.rpm *.ipk *.apk *.pdf *.tar.gz SHA256SUMS)
+          check="\`sha256sum -c --ignore-missing SHA256SUMS\`"
+          if [ -f SHA256SUMS.minisig ]; then
+            files="$files SHA256SUMS.minisig"
+            check="\`minisign -Vm SHA256SUMS -P ${MINISIGN_PUB}\` (\`SHA256SUMS.minisig\` next to it), then $check"
+          fi
+          cat > notes.md <<EOF
+          | File | For | Install |
+          |---|---|---|
+          | \`net2serial_${VER}-${DEB_RELEASE}_<arch>.deb\` | Debian, Ubuntu | \`sudo apt install ./net2serial_${VER}-${DEB_RELEASE}_<arch>.deb\` |
+          | \`net2serial-${VER}-${RPM_RELEASE}.<arch>.rpm\` | RHEL, Rocky, Fedora | \`sudo dnf install ./net2serial-${VER}-${RPM_RELEASE}.<arch>.rpm\` |
+          | \`net2serial_${VER}-*_<arch>.ipk\` / \`.apk\` | OpenWrt 24.10 / 25.12 | see below |
+
+          Arch names: deb \`amd64 arm64 armhf mips mipsel mips64el\`, rpm \`x86_64 aarch64 armv7hl mips mipsel mips64el\`. The .deb and .rpm for amd64/arm64 (x86_64/aarch64) are tested on Debian 12, Debian 13, Ubuntu 24.04, Fedora and Rocky Linux 9 (any system with glibc >= 2.34 should do); those for armhf, mips, mipsel and mips64el are cross builds for glibc >= 2.34 (Debian 12), started under qemu-user only. The service is installed disabled: \`sudo systemctl enable --now net2serial\`; configure /etc/net2serial first.
+
+          OpenWrt: the .ipk is for 24.10 (\`opkg install ./net2serial_${VER}-*_<arch>.ipk\`), the .apk is for 25.12 (\`apk add --allow-untrusted ./net2serial_${VER}-*_<arch>.apk\`); yaLIBCFG and StarLet are linked statically, no network is needed for the install. The service is installed disabled: \`uci set net2serial.main.enabled=1 && uci commit net2serial && /etc/init.d/net2serial start\`.
+
+          To check a download: $check.
+          EOF
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --title "net2serial ${VER}" --notes-file notes.md
+          fi

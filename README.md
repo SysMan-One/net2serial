@@ -128,6 +128,37 @@ are built from sources and installed as CMake packages (`find_package`); nothing
 the distro, and both are linked statically. The whole sequence from a bare system to a running
 gateway is:
 
+####	Ready packages (.deb, .rpm, OpenWrt)
+
+Every release on GitHub (https://github.com/napilab/net2serial/releases) has ready packages, so
+you do not need to build anything:
+
+- `.deb` for Debian 12/13 and Ubuntu 22.04 or newer: amd64, arm64, armhf, mips, mipsel, mips64el;
+- `.rpm` for Fedora, Rocky Linux 9 and other systems with glibc 2.34 or newer: x86_64, aarch64 and others;
+- `.ipk` and `.apk` for OpenWrt 24.10 and 25.12;
+- `SHA256SUMS` to check the downloaded files: `sha256sum -c --ignore-missing SHA256SUMS`.
+
+The package puts the gateway and `n2s-ctl` in `/usr/sbin`, the settings in `/etc/net2serial`
+(your changes are kept on upgrade and on remove; a purge drops them) and the systemd unit
+`net2serial.service`. The unit is NOT enabled after the installation: first set your serial
+lines and ports in `/etc/net2serial/net2serial_settings.conf`, then
+
+```
+$ sudo apt install ./net2serial_0.8.1-1_amd64.deb		# or: sudo dnf install ./net2serial-0.8.1-1.x86_64.rpm
+$ sudo systemctl enable --now net2serial
+$ sudo n2s-ctl SHOW GATEWAY
+```
+
+`systemctl reload net2serial` re-reads the settings (`n2s-ctl RESTART GATEWAY`). On OpenWrt:
+
+```
+# apk add --allow-untrusted ./net2serial_0.8.1-r1_<arch>.apk		# 25.12; opkg install ./net2serial_*.ipk on 24.10
+# uci set net2serial.main.enabled=1 && uci commit net2serial
+# /etc/init.d/net2serial enable && /etc/init.d/net2serial start
+```
+
+To build the gateway from sources instead, follow the steps below.
+
 ####	Step 1. Install the build prerequisites
 
 ```

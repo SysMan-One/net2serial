@@ -1,0 +1,118 @@
+#++
+#   DESCRIPTION: The build and the self-contained tests of the gateway on every push (amd64, arm64)
+#
+#   AUTHOR: Ruslan R. Laishev (BMF, The BadAss SysMan)
+#
+#   CREATION DATE: 06-DEC-2026
+#
+#       A push, a pull request or a manual run (Actions -> ci -> Run workflow) builds StarLet,
+#       yaLIBCFG and the gateway (Release, as the packages of release.yml) on x86_64 and aarch64 and
+#       runs the tests that need no hardware: ctest (n2s-ctl), tests/issues_test.py all (the field
+#       reports over a pty pair) and tests/ctl_test.py (the control channel and n2s-ctl). StarLet and
+#       yaLIBCFG go to a prefix in the runner's temporary directory, not to /usr/local.
+#
+#       MODIFICATION HISTORY:
+#
+#       06-DEC-2026     RRL     X.00-08ECO01: the initial revision, ported from ci.yml of mbus-gw-t2r.
+#--
+
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  STARLET_REPO: "https://gitlab.com/SysMan-One/utility_routines.git"
+  YALIBCFG_REPO: "https://github.com/SysMan-One/yaLIBCFG.git"
+  YALIBCFG_TAG: "X.01-04"
+
+jobs:
+  build-test:
+    name: build and test ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: amd64-trixie, runner: ubuntu-24.04, container: 'debian:trixie' }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }} # none for the Ubuntu builds
+    timeout-minutes: 20
+    steps:
+      - name: Install prerequisites
+        run: |
+          SUDO=; [ "$(id -u)" = 0 ] || SUDO=sudo # No sudo in the Debian image
+          $SUDO apt-get update
+          $SUDO apt-get install --yes --no-install-recommends build-essential cmake \
+            git ca-certificates python3 file
+
+      - uses: actions/checkout@v5
+
+      - name: Build StarLet
+        run: |
+          git clone --depth 1 "$STARLET_REPO" "$RUNNER_TEMP/starlet-src"
+          git -C "$RUNNER_TEMP/starlet-src" log -1 --format='StarLet: %H %cd'
+          cmake -S "$RUNNER_TEMP/starlet-src" -B "$RUNNER_TEMP/starlet-build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/starlet"
+          cmake --build "$RUNNER_TEMP/starlet-build" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/starlet-build"
+
+      - name: Build yaLIBCFG
+        run: |
+          git clone --depth 1 --branch "$YALIBCFG_TAG" "$YALIBCFG_REPO" "$RUNNER_TEMP/yalibcfg-src"
+          git -C "$RUNNER_TEMP/yalibcfg-src" log -1 --format='yaLIBCFG: %H %cd'
+          cmake -S "$RUNNER_TEMP/yalibcfg-src" -B "$RUNNER_TEMP/yalibcfg-build" -DCMAKE_BUILD_TYPE=Release \
+            -DYALIBCFG_M_HELPLIB=OFF -DYALIBCFG_M_EXAMPLES=OFF -DYALIBCFG_M_TESTS=OFF \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/yalibcfg"
+          cmake --build "$RUNNER_TEMP/yalibcfg-build" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/yalibcfg-build"
+
+      - name: Build the gateway
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet;$RUNNER_TEMP/yalibcfg"
+          cmake --build build -j "$(nproc)"
+          file build/net2serial build/n2s-ctl
+          out=$(build/net2serial 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q 'REVISNF'
+          build/n2s-ctl help | grep -q 'RESTART GATEWAY'
+
+      - name: Test the routines (ctest)
+        run: cd build && ctest --output-on-failure
+
+      - name: Test the field reports (tests/issues_test.py)
+        run: python3 tests/issues_test.py --gw build/net2serial all
+
+      - name: Test the control channel (tests/ctl_test.py)
+        run: python3 tests/ctl_test.py --gw build/net2serial --ctl build/n2s-ctl
+
+      - name: Check manual installation and uninstall
+        run: |
+          export DESTDIR="$RUNNER_TEMP/n2s-stage"
+          cmake --install build
+          test -x "$DESTDIR/usr/local/sbin/net2serial"
+          conf="$DESTDIR/usr/local/etc/net2serial/net2serial_settings.conf"
+          echo '# tuned by hand' >> "$conf"
+          cmake --install build
+          cmake --build build --target uninstall
+          grep -q '^# tuned by hand' "$conf"
+          test ! -e "$DESTDIR/usr/local/sbin/net2serial"
+          if (cd build && cpack -G DEB); then
+            echo 'Packaging a manual installation must fail'
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: logs-${{ matrix.arch }}
+          path: |
+            /tmp/n2s_issues_*/
+            /tmp/n2s_ctl_*/
+          if-no-files-found: ignore

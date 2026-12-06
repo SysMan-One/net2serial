@@ -1,0 +1,32 @@
+#++
+#	FACILITY: A yet another Network to Serial gateway
+#
+#	DESCRIPTION: The systemd unit of the gateway (packages install it disabled):
+#		$ sudo systemctl enable --now net2serial
+#	The local changes (the settings file, TasksMax, ...) go to a drop-in, not here:
+#		$ sudo systemctl edit net2serial
+#
+#	The control utility talks to the gateway over /var/run/net2serial.sock:
+#		$ sudo n2s-ctl SHOW CONNECTIONS
+#
+#	A template: CMake puts the paths of the installation prefix in place of the @...@ names
+#	(the package uses /usr/sbin and /etc/net2serial).
+#
+#	CREATION DATE: 06-DEC-2026
+#--
+[Unit]
+Description=Network to Serial gateway (net2serial)
+Documentation=file:@CMAKE_INSTALL_FULL_DOCDIR@/README.md
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@CMAKE_INSTALL_FULL_SBINDIR@/net2serial /settings=@N2S_CONFDIR@/net2serial_settings.conf
+Restart=on-failure
+# 'systemctl reload': the gateway checks its settings and restarts itself (the same PID), see n2s-ctl;
+# the reload ends when the gateway is up again (or the settings are refused - the old ones stay)
+ExecReload=@CMAKE_INSTALL_FULL_SBINDIR@/n2s-ctl RESTART GATEWAY
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

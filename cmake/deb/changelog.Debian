@@ -1,0 +1,10 @@
+net2serial (0.8.1-1) unstable; urgency=medium
+
+  * X.00-08ECO01: the DEB and RPM packages (the systemd unit, the OpenWrt
+    package), no code change. The package version follows __REV__ of
+    src/main.c. <takeover> of a listener is 0 by default: a second client
+    is refused (RAWBUSY).
+  * X.00-08: the RAW relay, the TELNET mode with the BREAK of a serial line
+    and the control utility n2s-ctl.
+
+ -- StarLet Squad <zator@yandex.ru>  Sun, 06 Dec 2026 12:00:00 +0000

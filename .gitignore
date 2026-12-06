@@ -6,6 +6,7 @@ CMakeFiles/
 build/*
 *.swp
 Makefile
+!openwrt/*/Makefile
 *.o
 .deps
 .libs

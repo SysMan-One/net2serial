@@ -1,0 +1,11 @@
+#!/bin/sh
+#	net2serial: the unit is installed disabled - the settings file has to be tuned first;
+#	an already running service is restarted with the new binary ($1 >= 1: an install or an upgrade).
+set -e
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || echo "net2serial: systemctl daemon-reload failed" >&2
+	if [ "$1" -ge 1 ] && systemctl is-active --quiet net2serial.service; then
+		systemctl restart net2serial.service || echo "net2serial: systemctl restart failed" >&2
+	fi
+fi
+exit 0

@@ -126,6 +126,37 @@ Digital Equipment Corporation: шапки модулей с парой IDENT/REV
 ставятся как пакеты CMake (`find_package`); из дистрибутива ничего не берётся, оба линкуются
 статически. Полная последовательность от чистой системы до работающего шлюза:
 
+####	Готовые пакеты (.deb, .rpm, OpenWrt)
+
+В каждом выпуске на GitHub (https://github.com/napilab/net2serial/releases) есть готовые пакеты,
+собирать ничего не нужно:
+
+- `.deb` для Debian 12/13 и Ubuntu 22.04 и новее: amd64, arm64, armhf, mips, mipsel, mips64el;
+- `.rpm` для Fedora, Rocky Linux 9 и других систем с glibc 2.34 и новее: x86_64, aarch64 и другие;
+- `.ipk` и `.apk` для OpenWrt 24.10 и 25.12;
+- `SHA256SUMS` для проверки скачанного: `sha256sum -c --ignore-missing SHA256SUMS`.
+
+Пакет кладёт шлюз и `n2s-ctl` в `/usr/sbin`, настройки в `/etc/net2serial` (ваши правки
+сохраняются при обновлении и удалении; purge их убирает) и юнит systemd `net2serial.service`.
+После установки юнит НЕ включён: сначала пропишите свои линии и порты в
+`/etc/net2serial/net2serial_settings.conf`, затем
+
+```
+$ sudo apt install ./net2serial_0.8.1-1_amd64.deb		# или: sudo dnf install ./net2serial-0.8.1-1.x86_64.rpm
+$ sudo systemctl enable --now net2serial
+$ sudo n2s-ctl SHOW GATEWAY
+```
+
+`systemctl reload net2serial` перечитывает настройки (`n2s-ctl RESTART GATEWAY`). На OpenWrt:
+
+```
+# apk add --allow-untrusted ./net2serial_0.8.1-r1_<arch>.apk		# 25.12; на 24.10: opkg install ./net2serial_*.ipk
+# uci set net2serial.main.enabled=1 && uci commit net2serial
+# /etc/init.d/net2serial enable && /etc/init.d/net2serial start
+```
+
+Чтобы собрать шлюз из исходников, выполните шаги ниже.
+
 ####	Шаг 1. Установить средства сборки
 
 ```
