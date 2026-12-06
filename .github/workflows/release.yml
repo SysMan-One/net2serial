@@ -458,7 +458,8 @@ jobs:
           cat > pkg/test.sh <<'EOF'
           set -ex
           mkdir -p /var/lock /var/run
-          if ls /pkg/*.ipk > /dev/null 2>&1; then           # No feed update: no dependencies
+          if ls /pkg/*.ipk > /dev/null 2>&1; then           # the feed: libatomic1 of the 32 bits CPUs
+            opkg update
             opkg install /pkg/*.ipk
             opkg install --force-reinstall /pkg/*.ipk
           else
@@ -600,7 +601,7 @@ jobs:
 
           Arch names: deb \`amd64 arm64 armhf mips mipsel mips64el\`, rpm \`x86_64 aarch64 armv7hl mips mipsel mips64el\`. The .deb and .rpm for amd64/arm64 (x86_64/aarch64) are tested on Debian 12, Debian 13, Ubuntu 24.04, Fedora and Rocky Linux 9 (any system with glibc >= 2.34 should do); those for armhf, mips, mipsel and mips64el are cross builds for glibc >= 2.34 (Debian 12), started under qemu-user only. The service is installed disabled: \`sudo systemctl enable --now net2serial\`; configure /etc/net2serial first.
 
-          OpenWrt: the .ipk is for 24.10 (\`opkg install ./net2serial_${VER}-*_<arch>.ipk\`), the .apk is for 25.12 (\`apk add --allow-untrusted ./net2serial_${VER}-*_<arch>.apk\`); yaLIBCFG and StarLet are linked statically, no network is needed for the install. The service is installed disabled: \`uci set net2serial.main.enabled=1 && uci commit net2serial && /etc/init.d/net2serial start\`.
+          OpenWrt: the .ipk is for 24.10 (\`opkg install ./net2serial_${VER}-*_<arch>.ipk\`), the .apk is for 25.12 (\`apk add --allow-untrusted ./net2serial_${VER}-*_<arch>.apk\`); yaLIBCFG and StarLet are linked statically; on 32 bits MIPS and ARM the package needs libatomic1 from the feed (\`opkg update\` or \`apk update\` first). The service is installed disabled: \`uci set net2serial.main.enabled=1 && uci commit net2serial && /etc/init.d/net2serial start\`.
 
           To check a download: $check.
           EOF

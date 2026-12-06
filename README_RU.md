@@ -150,6 +150,7 @@ $ sudo n2s-ctl SHOW GATEWAY
 `systemctl reload net2serial` перечитывает настройки (`n2s-ctl RESTART GATEWAY`). На OpenWrt:
 
 ```
+# opkg update (или apk update): на 32-битных MIPS и ARM нужна libatomic1
 # apk add --allow-untrusted ./net2serial_0.8.1-r1_<arch>.apk		# 25.12; на 24.10: opkg install ./net2serial_*.ipk
 # uci set net2serial.main.enabled=1 && uci commit net2serial
 # /etc/init.d/net2serial enable && /etc/init.d/net2serial start
