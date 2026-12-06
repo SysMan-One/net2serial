@@ -21,6 +21,7 @@
 #				prefix /usr, the settings in /etc/net2serial, cmake/deb/, cmake/rpm/), the systemd unit
 #				contrib/net2serial.service.in (N2S_SYSTEMD_UNIT, installed disabled); the OpenWrt feed
 #				is openwrt/; the Debian changelog and copyright go to the docs. No code change.
+#				The licence is Apache-2.0 (LICENSE, NOTICE).
 #
 #	04-DEC-2026	CLD	X.00-08ECO01: the package version is 0.8.1 (REV 00.08.01 of src/main.c): <takeover> of a
 #				listener is 0 by default.
@@ -335,6 +336,11 @@ set (CPACK_PACKAGE_DESCRIPTION_SUMMARY	"Network to Serial gateway")
 set (CPACK_DEBIAN_PACKAGE_DESCRIPTION	"The gateway gives TCP clients (RAW or TELNET, with the BREAK of the line) the serial lines.
 It includes a local monitoring and control utility, n2s-ctl.")
 set (CPACK_PACKAGING_INSTALL_PREFIX	"${CMAKE_INSTALL_PREFIX}")
+if (N2S_SYSTEMD_UNIT)						# ON, 1, TRUE, YES -> ON: the CPack config script has no
+	set (N2S_PKG_UNIT ON)						# cmake_minimum_required, CMP0012 is OLD there (cmake 3.25)
+else ()								# and if (NOT ON) would take ON for a variable name
+	set (N2S_PKG_UNIT OFF)
+endif ()
 configure_file (cmake/package-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/package-config.cmake @ONLY)
 set (CPACK_PROJECT_CONFIG_FILE		"${CMAKE_CURRENT_BINARY_DIR}/package-config.cmake")
 set (CPACK_DEBIAN_FILE_NAME		DEB-DEFAULT)		# <name>_<version>-<release>_<arch>.deb

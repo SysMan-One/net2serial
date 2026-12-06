@@ -67,7 +67,8 @@ endef
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
 	$(CP) $(N2S_TOPDIR)/CMakeLists.txt $(N2S_TOPDIR)/cmake $(N2S_TOPDIR)/src $(N2S_TOPDIR)/contrib \
-		$(N2S_TOPDIR)/docs $(N2S_TOPDIR)/*.conf $(N2S_TOPDIR)/*.md $(PKG_BUILD_DIR)/
+		$(N2S_TOPDIR)/docs $(N2S_TOPDIR)/*.conf $(N2S_TOPDIR)/*.md \
+		$(N2S_TOPDIR)/LICENSE $(N2S_TOPDIR)/NOTICE $(PKG_BUILD_DIR)/
 endef
 
 #	The binaries (the gateway, n2s-ctl), the configuration and the procd service only: no docs on a
