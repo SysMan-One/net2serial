@@ -395,6 +395,7 @@ dislikes.**
 
 | You see | It means / what to do |
 |---------|------------------------|
+| A TCP client hangs for seconds (or for good) in the middle of a transfer, on a NaPi board (Rockchip GMAC, stmmac); `ss -tni` shows the send queue full and `backoff:` growing | The network card of the board computed a wrong TCP checksum for a frame: the peer drops it and every retransmission (`nstat -az TcpInCsumErrors` grows on the RECEIVING side, on a stmmac board also `ethtool -S end0 \| grep mmc_rx_tcp_err`). Install `98-napi-gmac-txcsum.rules` (in the docs directory) into `/etc/udev/rules.d/` and reboot, or now: `sudo ethtool -K end0 tx off` |
 | `%N2S-W-DEVABSENT, Device <...> is absent` | The port cannot be opened now: the adapter is unplugged, the name is wrong (errno 2 in `DEVOPNERR` before it), or another program holds it (errno 16). The TCP port works, the gateway tries the device every second; a client is disconnected at once meanwhile. Run `dmesg \| tail` after plugging it in; check `device`; find a holder: `sudo fuser /dev/ttyUSB0` |
 | `%N2S-E-DEVOPNERR, ... errno: 13` then `%N2S-E-TGTOPNERR` | Permission denied: the TCP port of this device is not started. Run with `sudo`, or add yourself to the `dialout` group. `errno: 25` --- the file is not a serial port |
 | `%N2S-E-DEVOPNERR, ... errno: 13` while running | The adapter came back, but without the access rights (often for a moment, while udev sets them). It is told once; the gateway keeps trying, `DEVREADY` follows once it is fixed |

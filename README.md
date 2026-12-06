@@ -252,6 +252,12 @@ The configuration files are installed **only when they are absent**: a repeated 
 (an upgrade) never overwrites the has been tuned working configuration --- such files are
 reported as `Keeping the existing ...`.
 
+**NaPi boards with the Rockchip GMAC Ethernet** (the `stmmac` driver; found on NAPI-C, other boards with this
+driver may be affected): install the udev rule which turns off the TCP checksum of the network card on transmit
+--- it is now and then wrong, and a TCP connection then stalls for seconds or for good. It needs `ethtool`:
+`sudo cp /usr/local/share/doc/net2serial/98-napi-gmac-txcsum.rules /etc/udev/rules.d/` and reboot (the details are in
+the rule file and in the User Guide, *Troubleshooting*).
+
 ####	Step 6. Tune the configuration and run
 
 ```

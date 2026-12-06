@@ -1,0 +1,18 @@
+#
+#  net2serial: the Rockchip GMAC Ethernet (the stmmac driver, rk_gmac-dwmac): found on NAPI-C (RK3308, kernel
+#  6.18.63-current-rockchip64, 6-DEC-2026) - the TCP checksum the network card computes on transmit is now and then
+#  wrong. The peer drops the frame, every retransmission of the same data carries the same wrong checksum, and the
+#  TCP connection stalls for seconds or for good. Other boards with rk_gmac-dwmac may be affected too (not checked).
+#  The rule makes the kernel compute the checksum instead, on EVERY interface driven by rk_gmac-dwmac; it also turns
+#  off the TCP segmentation offload, so it costs CPU time (more noticeable at gigabit rates).
+#
+#  Needs:	ethtool (apt install ethtool); without it the rule fails silently (only a line in the udev journal).
+#  Install:	sudo cp /usr/share/doc/net2serial/98-napi-gmac-txcsum.rules /etc/udev/rules.d/	(.deb)
+#		sudo cp /usr/local/share/doc/net2serial/98-napi-gmac-txcsum.rules /etc/udev/rules.d/	(make install)
+#		then reboot, or apply now: sudo ethtool -K end0 tx off
+#		(udevadm trigger does not apply it: the rule acts on "add" only)
+#  Check:	ethtool -k end0 | grep tx-checksumming			-> off
+#  Symptom:	on the RECEIVING machine: nstat -az TcpInCsumErrors grows (on a stmmac board also
+#		ethtool -S end0 | grep mmc_rx_tcp_err); on the sender ss -tni shows backoff growing
+#
+ACTION=="add", SUBSYSTEM=="net", DRIVERS=="rk_gmac-dwmac", RUN+="/usr/sbin/ethtool -K $name tx off"

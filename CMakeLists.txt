@@ -277,6 +277,7 @@ install (FILES
 	net2serial.conf
 	net2serial_settings.conf
 	${CMAKE_CURRENT_BINARY_DIR}/net2serial.service
+	contrib/98-napi-gmac-txcsum.rules
 	docs/UserGuide_EN.md
 	docs/UserGuide_RU.md
 	docs/UserGuide_EN.pdf

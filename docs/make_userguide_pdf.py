@@ -30,6 +30,9 @@
 #		04-DEC-2026	CLD	X.00-08ECO01: <takeover> is 0 by default: the text, the ownership figure
 #					and the LSNADDED sample are brought up to date with the guides (a second client
 #					is refused, RAWBUSY; takeover = 1 enables the takeover).
+#
+#		06-DEC-2026	CLD	Troubleshooting: a TCP client hangs on a NaPi/Rockchip board (the GMAC TX checksum) -
+#					98-napi-gmac-txcsum.rules.
 #--
 import sys
 
@@ -854,6 +857,11 @@ def s_pack_en ():
 		    'gateway always says what it dislikes.**'),
 		 H2('6.1.  The symptom, the cause, the Action'),
 		 tbl(['You see', 'It means / what to do'], [
+			('A TCP client hangs for seconds (or for good) in the middle of a transfer, on a NaPi board (Rockchip GMAC, stmmac)', 'The '
+				'network card of the board computed a wrong TCP checksum for a frame: the peer drops it and every retransmission '
+				'(ss -tni shows the send queue full and backoff growing; nstat -az TcpInCsumErrors grows on the '
+				'RECEIVING side, on a stmmac board also ethtool -S end0 | grep mmc_rx_tcp_err). Copy /usr/share/doc/net2serial/98-napi-gmac-txcsum.rules to /etc/udev/rules.d/ and reboot, or now: '
+				'sudo ethtool -K end0 tx off.'),
 			('<font face="Mono">%N2S-W-DEVABSENT, Device &lt;...&gt; is absent</font>',
 			 'The port cannot be opened now: the adapter is unplugged, the name is wrong (errno 2 '
 			   'in <font face="Mono">DEVOPNERR</font> before it), or another program holds it '
@@ -1724,6 +1732,11 @@ def s_pack_ru ():
 		    'Шлюз всегда говорит, что именно ему не нравится.**'),
 		 H2('6.1.  Симптом, причина, действие'),
 		 tbl(['Вы видите', 'Что это значит / что делать'], [
+			('TCP-клиент зависает на секунды (или навсегда) посреди передачи, на плате NaPi (GMAC Rockchip, stmmac)', 'Сетевая карта '
+				'платы посчитала неверную контрольную сумму TCP для кадра: получатель отбрасывает его и каждый повтор '
+				'(ss -tni показывает полную очередь отправки и растущий backoff; nstat -az TcpInCsumErrors растёт на '
+				'ПРИНИМАЮЩЕЙ стороне, на плате stmmac также ethtool -S end0 | grep mmc_rx_tcp_err). Скопируйте /usr/share/doc/net2serial/98-napi-gmac-txcsum.rules в /etc/udev/rules.d/ и '
+				'перезагрузите, или сразу: sudo ethtool -K end0 tx off.'),
 			('<font face="Mono">%N2S-W-DEVABSENT, Device &lt;...&gt; is absent</font>',
 			 'Порт сейчас не открывается: адаптер выдернут, имя неверное (errno 2 в '
 			   '<font face="Mono">DEVOPNERR</font> перед этим) или порт держит другая программа '
