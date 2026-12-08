@@ -33,7 +33,15 @@
 #
 #		06-DEC-2026	CLD	Troubleshooting: a TCP client hangs on a NaPi/Rockchip board (the GMAC TX checksum) -
 #					98-napi-gmac-txcsum.rules.
+#
+#		07-DEC-2026	RRL	X.00-08ECO02 (TheWorks 49-127): "**...**" of a body paragraph is bold now (P(), PI(),
+#					LI() through s_bold()); it was printed with the asterisks - "The golden rule"
+#					of Chapter 6 in both guides.  The Serif and Mono families are registered, so
+#					<b> and <i> take SerifB/SerifI (MonoB in Mono): every <b>/<i> of the guides
+#					stayed in the regular face before (the title page, the lead-ins of the
+#					chapters), so a page break of the RU guide moves by a few lines.
 #--
+import re
 import sys
 
 from reportlab.lib.pagesizes import A4
@@ -59,11 +67,14 @@ pdfmetrics.registerFont(TTFont('Sans',    FDIR + 'DejaVuSans.ttf'))
 pdfmetrics.registerFont(TTFont('SansB',   FDIR + 'DejaVuSans-Bold.ttf'))
 pdfmetrics.registerFont(TTFont('Mono',    FDIR + 'DejaVuSansMono.ttf'))
 pdfmetrics.registerFont(TTFont('MonoB',   FDIR + 'DejaVuSansMono-Bold.ttf'))
+# The families: <b>/<i> of a paragraph take these faces (without them <b> stays in the regular face)
+pdfmetrics.registerFontFamily('Serif', normal='Serif', bold='SerifB', italic='SerifI', boldItalic='SerifB')
+pdfmetrics.registerFontFamily('Mono',  normal='Mono',  bold='MonoB',  italic='Mono',   boldItalic='MonoB')
 
 PAGE_W, PAGE_H = A4
 LM, RM, TM, BM = 25*mm, 22*mm, 22*mm, 22*mm
 
-VERSION   = 'X.00-08'
+VERSION   = 'X.00-08ECO02'
 PUBDATE_EN = 'December 2026'
 PUBDATE_RU = 'Декабрь 2026'
 ORG       = 'NaPi World & StarLet Squad collaboration'
@@ -344,8 +355,10 @@ def build (a_L, a_out):
 # ----------------------------------------------------------------------------------------------
 #	Helper constructors used by the language packs
 # ----------------------------------------------------------------------------------------------
-def P  (a_t): return Paragraph(a_t, S['body'])
-def PI (a_t): return Paragraph(a_t, S['bodyi'])
+# The Markdown "**text**" of the guides -> <b>text</b> (the paragraph markup of reportlab knows no "**")
+def s_bold (a_t): return re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', a_t, flags=re.S)
+def P  (a_t): return Paragraph(s_bold(a_t), S['body'])
+def PI (a_t): return Paragraph(s_bold(a_t), S['bodyi'])
 def C  (a_t):
 	# A listing wider than the text frame (88 columns) gets a smaller font (down to 6.8 pt), the
 	# rest of the too long lines is wrapped with a 4-column indent of the continuation.
@@ -365,7 +378,7 @@ def C  (a_t):
 		l_lines.append(l_x)
 	return Preformatted('\n'.join(l_lines), ParagraphStyle('codes', parent=S['code'],
 		fontSize=l_fs, leading=l_fs * 1.26))
-def LI (a_b, a_t): return Paragraph(a_t, S['li'], bulletText=a_b)
+def LI (a_b, a_t): return Paragraph(s_bold(a_t), S['li'], bulletText=a_b)
 def H1 (a_t): return Paragraph(a_t, S['chap'])
 def H2 (a_t): return Paragraph(a_t, S['sec'])
 def H3 (a_t): return Paragraph(a_t, S['subsec'])

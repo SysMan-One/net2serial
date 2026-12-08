@@ -1,3 +1,11 @@
+net2serial (0.8.2-1) unstable; urgency=medium
+
+  * X.00-08ECO02: the speed of <chars> is checked by $ISINRANGE() of
+    StarLet (the same speeds are accepted and refused). The User Guide
+    PDFs print "**...**" in bold (the golden rule of Troubleshooting).
+
+ -- StarLet Squad <zator@yandex.ru>  Mon, 07 Dec 2026 12:00:00 +0000
+
 net2serial (0.8.1-1) unstable; urgency=medium
 
   * X.00-08ECO01: the DEB and RPM packages (the systemd unit, the OpenWrt

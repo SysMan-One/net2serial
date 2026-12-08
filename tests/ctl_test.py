@@ -23,9 +23,13 @@
 #   sock	- the socket rights 0660, a stale socket of a killed gateway is replaced, a second gateway on the same
 #		  socket goes on without the control channel (CTLBUSY) and does not steal it; /CONTROL=NONE
 #   check	- /CHECK and the rules of the settings: two listeners on one line, <connlm> other than 1, a bad <mode>,
-#		  a speed which is not a line rate, <takeover> out of range; the default and <takeover> = 1 in LSNADDED
+#		  a speed which is not a line rate, <takeover> out of range; the default and <takeover> = 1 in LSNADDED;
+#		  the speed of <chars> at and just outside 50..4000000, 0, 4294967295 and 4294967296
 #
 # MODIFICATION HISTORY:
+#	07-DEC-2026	RRL	X.00-08ECO02 (TheWorks 49-126): check - the borders of the speed of <chars> (it is checked by
+#				$ISINRANGE() now): 50 and 4000000 are taken, 0, 49, 4000001 and 4294967295 are out of range
+#				(CHARSDEF), 4294967296 does not fit the number.
 #	04-DEC-2026	CLD	X.00-08ECO01: <takeover> is 0 by default: raw tests the plain default refusal (no key) and the
 #				takeover with takeover = 1; telnet and brk listeners say takeover = 1 where they need it; check
 #				expects Mode: RAW by default and RAW (takeover) with takeover = 1.
@@ -651,6 +655,16 @@ def t_check():
     rc, out = run('speed', '{ bind = "TCP:127.0.0.1:5990"; target = "/dev/null"; }', '{ device = "/dev/null"; chars = "9601, 8, N, 1"; }')
     check('check speed 9601: not a line rate, the default is taken', rc == 0 and 'not a line rate' in out and 'CHARSDEF' in out
           and 'taken: 9600, 8, N, 1' in out, out[-500:])
+    for spd, why in ((50, None), (4000000, None), (0, 'out of range'), (49, 'out of range'), (4000001, 'out of range'),
+                     (4294967295, 'out of range'), (4294967296, 'number too large')):
+        rc, out = run(f'speed{spd}', '{ bind = "TCP:127.0.0.1:5990"; target = "/dev/null"; }',
+                      f'{{ device = "/dev/null"; chars = "{spd}, 8, N, 1"; }}')
+        if why is None:
+            check(f'check speed {spd}: taken', rc == 0 and 'CHECKOK' in out and 'CHARSDEF' not in out and 'CFG-W-' not in out, out[-500:])
+        else:
+            check(f'check speed {spd}: {why}, the default is taken', rc == 0 and 'CHECKOK' in out and 'CHARSDEF' in out
+                  and (f'speed {spd} is out of range 50..4000000' if why == 'out of range' else why) in out
+                  and 'taken: 9600, 8, N, 1' in out, out[-500:])
     rc, out = run('takeover', '{ bind = "TCP:127.0.0.1:5990"; takeover = 2; idletmo = 0; target = "/dev/null"; }')
     check('check takeover 2, idletmo 0: warnings, the defaults', rc == 0 and out.count('CFG-W-') == 2 and 'Idle tmo: 86400 sec, Mode: RAW]' in out,
           out[-500:])

@@ -1,6 +1,6 @@
 #define	__MODULE__	"N2S-MAIN"
-#define	__IDENT__	"X.00-08ECO01"
-#define	__REV__		"00.08.01"
+#define	__IDENT__	"X.00-08ECO02"
+#define	__REV__		"00.08.02"
 
 /*
 **++
@@ -118,6 +118,12 @@
 **	04-DEC-2026	CLD	X.00-08ECO01 / REV: 00.08.01 - <takeover> is 0 by default (N2S$K_TAKEOVER_DEF): a second
 **				client is refused (RAWBUSY), as before X.00-08 - the user's decision; takeover = 1
 **				enables the takeover (RAWKICK).
+**
+**	07-DEC-2026	RRL	X.00-08ECO02 / REV: 00.08.02 - s_chars_parse(): the speed of <chars> is checked by
+**				$ISINRANGE() (TheWorks 49-126): since StarLet 1.9.2 it compares the 64-bit images of
+**				the operands, each with its sign, so the uint32_t speed is no longer cut to int - the
+**				same results as the comparison by hand it replaces.  The User Guide PDFs: "**...**"
+**				is bold (docs/make_userguide_pdf.py, TheWorks 49-127).
 **
 **--
 */
@@ -545,7 +551,7 @@ int	l_sts;
 		return	snprintf(a_why, a_whysz, "column %u of the value: %s; expected \"speed, data bits, parity, stop bits\"",
 				s_rawcol(a_raw, a_rawlen, l_pos), s_scan_why(l_sts)), STS$K_ERROR;
 
-	if ( (l_speed < N2S$K_BAUD_MIN) || (l_speed > N2S$K_BAUD_MAX) )		/* Not $ISINRANGE(): it takes an int */
+	if ( !$ISINRANGE(l_speed, N2S$K_BAUD_MIN, N2S$K_BAUD_MAX) )
 		return	snprintf(a_why, a_whysz, "speed %u is out of range %d..%d", l_speed, N2S$K_BAUD_MIN, N2S$K_BAUD_MAX), STS$K_ERROR;
 
 	if ( !n2s$tty_speed_ok((int) l_speed) )					/* 9601: the tty has no such line rate */

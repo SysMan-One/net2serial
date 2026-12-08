@@ -17,6 +17,10 @@
 #
 #	MODIFICATION HISTORY:
 #
+#	07-DEC-2026	RRL	X.00-08ECO02: the package version is 0.8.2 (REV 00.08.02 of src/main.c): the speed of
+#				<chars> is checked by $ISINRANGE() (TheWorks 49-126), "**...**" of the User Guide PDFs
+#				is bold (TheWorks 49-127).
+#
 #	06-DEC-2026	RRL	X.00-08ECO01: the DEB and RPM packages by CPack (cpack -G DEB, cpack -G RPM; the
 #				prefix /usr, the settings in /etc/net2serial, cmake/deb/, cmake/rpm/), the systemd unit
 #				contrib/net2serial.service.in (N2S_SYSTEMD_UNIT, installed disabled); the OpenWrt feed
@@ -78,7 +82,7 @@ include(CheckSymbolExists)
 
 #
 #   The package version is taken from __REV__ of the head module (src/main.c): the IDENT/REV
-#   pair is the single source of the revision, X.00-08ECO01 -> REV 00.08.01 -> VERSION 0.8.1.
+#   pair is the single source of the revision, X.00-08ECO02 -> REV 00.08.02 -> VERSION 0.8.2.
 #
 file (STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c" N2S_REV_LINE REGEX "^#define[ \t]+__REV__[ \t]+\"[0-9.]+\"")
 string (REGEX REPLACE ".*\"([0-9]+)\.([0-9]+)\.([0-9]+)\".*" "\\1;\\2;\\3" N2S_REV_LIST "${N2S_REV_LINE}")

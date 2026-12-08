@@ -155,7 +155,7 @@ Digital Equipment Corporation: шапки модулей с парой IDENT/REV
 `/etc/net2serial/net2serial_settings.conf`, затем
 
 ```
-$ sudo apt install ./net2serial_0.8.1-1_amd64.deb		# или: sudo dnf install ./net2serial-0.8.1-1.x86_64.rpm
+$ sudo apt install ./net2serial_0.8.2-1_amd64.deb		# или: sudo dnf install ./net2serial-0.8.2-1.x86_64.rpm
 $ sudo systemctl enable --now net2serial
 $ sudo n2s-ctl SHOW GATEWAY
 ```
@@ -164,7 +164,7 @@ $ sudo n2s-ctl SHOW GATEWAY
 
 ```
 # opkg update (или apk update): на 32-битных MIPS и ARM нужна libatomic1
-# apk add --allow-untrusted ./net2serial_0.8.1-r1_<arch>.apk		# 25.12; на 24.10: opkg install ./net2serial_*.ipk
+# apk add --allow-untrusted ./net2serial_0.8.2-r1_<arch>.apk		# 25.12; на 24.10: opkg install ./net2serial_*.ipk
 # uci set net2serial.main.enabled=1 && uci commit net2serial
 # /etc/init.d/net2serial enable && /etc/init.d/net2serial start
 ```

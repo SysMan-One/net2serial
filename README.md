@@ -157,7 +157,7 @@ The package puts the gateway and `n2s-ctl` in `/usr/sbin`, the settings in `/etc
 lines and ports in `/etc/net2serial/net2serial_settings.conf`, then
 
 ```
-$ sudo apt install ./net2serial_0.8.1-1_amd64.deb		# or: sudo dnf install ./net2serial-0.8.1-1.x86_64.rpm
+$ sudo apt install ./net2serial_0.8.2-1_amd64.deb		# or: sudo dnf install ./net2serial-0.8.2-1.x86_64.rpm
 $ sudo systemctl enable --now net2serial
 $ sudo n2s-ctl SHOW GATEWAY
 ```
@@ -166,7 +166,7 @@ $ sudo n2s-ctl SHOW GATEWAY
 
 ```
 # opkg update (or apk update): libatomic1 is needed on 32 bits MIPS and ARM
-# apk add --allow-untrusted ./net2serial_0.8.1-r1_<arch>.apk		# 25.12; opkg install ./net2serial_*.ipk on 24.10
+# apk add --allow-untrusted ./net2serial_0.8.2-r1_<arch>.apk		# 25.12; opkg install ./net2serial_*.ipk on 24.10
 # uci set net2serial.main.enabled=1 && uci commit net2serial
 # /etc/init.d/net2serial enable && /etc/init.d/net2serial start
 ```
